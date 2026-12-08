@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import threading
+from typing import Iterable
+import easyocr
+import numpy as np
+
+from app.config import get_settings
+from app.models.schemas import OcrBlockCreate
+from app.services.ingestion import PreprocessedPage
+from app.services.ocr_classifier import classify_ocr_block, normalize_engineering_text
+
+
+_READER_LOCK = threading.Lock()
+_READER_INSTANCE: easyocr.Reader | None = None
+
+
+def get_ocr_reader() -> easyocr.Reader:
+    """Thread-safe lazy singleton for EasyOCR Reader."""
+    global _READER_INSTANCE
+    if _READER_INSTANCE is None:
+        with _READER_LOCK:
+            if _READER_INSTANCE is None:
+                settings = get_settings()
+                langs = [lang.strip() for lang in settings.ocr_languages.split(",") if lang.strip()]
+                _READER_INSTANCE = easyocr.Reader(
+                    langs or ["en"],
+                    gpu=settings.ocr_use_gpu,
+                    verbose=False,
+                )
+    return _READER_INSTANCE
+
+
+def _box_iou(a: OcrBlockCreate, b: OcrBlockCreate) -> float:
+    ax1, ay1 = a.bbox_x, a.bbox_y
+    ax2, ay2 = ax1 + a.bbox_w, ay1 + a.bbox_h
+    bx1, by1 = b.bbox_x, b.bbox_y
+    bx2, by2 = bx1 + b.bbox_w, by1 + b.bbox_h
+
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0.0:
+        return 0.0
+    union = (a.bbox_w * a.bbox_h) + (b.bbox_w * b.bbox_h) - inter
+    return inter / union if union > 0.0 else 0.0
+
+
+def _merge_blocks(
+    vector_blocks: Iterable[OcrBlockCreate],
+    ocr_blocks: Iterable[OcrBlockCreate],
+) -> list[OcrBlockCreate]:
+    """Combine PDF vector spans with OCR detections, dropping overlapping duplicates."""
+    merged = list(vector_blocks)
+    for ocr_blk in ocr_blocks:
+        overlaps = any(
+            _box_iou(ocr_blk, vec_blk) > 0.35
+            or (
+                ocr_blk.normalized_text.lower() == vec_blk.normalized_text.lower()
+                and _box_iou(ocr_blk, vec_blk) > 0.10
+            )
+            for vec_blk in merged
+        )
+        if not overlaps:
+            merged.append(ocr_blk)
+
+    # Reading order: top-to-bottom (bucketed by 20px rows), then left-to-right
+    merged.sort(key=lambda b: (round(b.bbox_y / 20.0), b.bbox_x))
+    return merged
+
+
+def scan_page_ocr(page: PreprocessedPage) -> list[OcrBlockCreate]:
+    """Run EasyOCR on a preprocessed page and merge any embedded PDF vector text."""
+    reader = get_ocr_reader()
+    raw_results = reader.readtext(
+        page.ocr_input_image,
+        detail=1,
+        paragraph=False,
+    )
+
+    ocr_blocks: list[OcrBlockCreate] = []
+    for bbox_pts, text, conf in raw_results:
+        norm = normalize_engineering_text(str(text))
+        if not norm:
+            continue
+        xs = [float(p[0]) for p in bbox_pts]
+        ys = [float(p[1]) for p in bbox_pts]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        w = max(1.0, max_x - min_x)
+        h = max(1.0, max_y - min_y)
+
+        category, parsed_meta = classify_ocr_block(norm)
+        ocr_blocks.append(
+            OcrBlockCreate(
+                page_number=page.page_number,
+                text=norm,
+                normalized_text=norm,
+                confidence=round(float(conf), 4),
+                bbox_x=round(min_x, 2),
+                bbox_y=round(min_y, 2),
+                bbox_w=round(w, 2),
+                bbox_h=round(h, 2),
+                polygon=[[round(float(p[0]), 2), round(float(p[1]), 2)] for p in bbox_pts],
+                source_type="ocr",
+                category=category,
+                parsed_metadata=parsed_meta,
+            )
+        )
+
+    return _merge_blocks(page.vector_blocks, ocr_blocks)

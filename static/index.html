@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>M17 — AI Drawing Checker | OCR &amp; Supabase Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <polyline points="14 2 14 8 20 8"/>
+          <line x1="8" y1="13" x2="16" y2="13"/>
+          <line x1="8" y1="17" x2="13" y2="17"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-kicker">UI BRIDGE SOLUTIONS &bull; MODULE M17</div>
+        <h1>Manufacturing Domain Agents — OCR &amp; Supabase Studio</h1>
+      </div>
+    </div>
+    <div class="status-pills">
+      <span id="healthBadge" class="pill pill-muted">Checking OCR...</span>
+      <span id="supabaseBadge" class="pill pill-muted">Checking Supabase...</span>
+    </div>
+  </header>
+
+  <section class="pipeline-bar">
+    <div class="pipeline-step" id="stepUpload">
+      <span class="step-num">01</span>
+      <div>
+        <div class="step-title">Blueprint Upload</div>
+        <div class="step-sub">PDF / PNG / JPG</div>
+      </div>
+    </div>
+    <div class="pipeline-arrow">&rarr;</div>
+    <div class="pipeline-step" id="stepPrep">
+      <span class="step-num">02</span>
+      <div>
+        <div class="step-title">Vision Prep</div>
+        <div class="step-sub">300 DPI &amp; Deskew</div>
+      </div>
+    </div>
+    <div class="pipeline-arrow">&rarr;</div>
+    <div class="pipeline-step" id="stepOcr">
+      <span class="step-num">03</span>
+      <div>
+        <div class="step-title">OCR Text Scan</div>
+        <div class="step-sub">EasyOCR + Classifier</div>
+      </div>
+    </div>
+    <div class="pipeline-arrow">&rarr;</div>
+    <div class="pipeline-step" id="stepDb">
+      <span class="step-num">04</span>
+      <div>
+        <div class="step-title">Saved to Supabase</div>
+        <div class="step-sub">3 PostgreSQL Tables</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="kpiStrip" class="kpi-strip hidden">
+    <div class="kpi-card">
+      <div class="kpi-label">OCR Blocks Scanned</div>
+      <div class="kpi-value" id="kpiBlocks">0</div>
+      <div class="kpi-sub" id="kpiConfidence">Avg confidence: -</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Predicted Process</div>
+      <div class="kpi-value kpi-accent" id="kpiProcess">-</div>
+      <div class="kpi-sub" id="kpiProcessConf">-</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Vision Prep</div>
+      <div class="kpi-value" id="kpiResolution">-</div>
+      <div class="kpi-sub" id="kpiPrepMeta">-</div>
+    </div>
+    <div class="kpi-card kpi-supabase">
+      <div class="kpi-label">Supabase Persistence</div>
+      <div class="kpi-value" id="kpiSupabaseStatus">-</div>
+      <div class="kpi-sub" id="kpiSupabaseCounts">-</div>
+    </div>
+  </section>
+
+  <main class="workspace">
+    <aside class="sidebar">
+      <section class="card">
+        <div class="card-head">
+          <h2>1. Upload Drawing</h2>
+          <span class="mini-tag">300 DPI</span>
+        </div>
+        <div id="dropZone" class="dropzone">
+          <input id="fileInput" type="file" accept=".pdf,.png,.jpg,.jpeg,.bmp,.tif,.tiff" hidden />
+          <div class="drop-icon">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </div>
+          <p class="drop-title">Drop 2D CAD blueprint here</p>
+          <p class="drop-hint">PDF (vector or scanned), PNG, JPG, TIFF</p>
+          <div class="drop-actions">
+            <button id="browseBtn" type="button" class="btn btn-primary">Choose Blueprint File</button>
+            <button id="sampleBtn" type="button" class="btn btn-secondary">Scan Sample CNC Blueprint</button>
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="tenantInput">Tenant ID</label>
+          <input id="tenantInput" type="text" value="default" placeholder="default" />
+        </div>
+        <div id="scanProgress" class="progress hidden">
+          <div class="spinner"></div>
+          <span id="scanProgressText">Running Vision Prep &amp; EasyOCR...</span>
+        </div>
+        <div id="persistenceBanner" class="banner hidden"></div>
+      </section>
+
+      <section class="card history-card">
+        <div class="card-head">
+          <div>
+            <h2>Saved in Supabase</h2>
+            <p class="muted" id="historySourceLabel">Loading records...</p>
+          </div>
+          <button id="refreshHistoryBtn" type="button" class="btn-link">Refresh</button>
+        </div>
+        <ul id="historyList" class="history-list">
+          <li class="empty-state">No drawings scanned yet.</li>
+        </ul>
+      </section>
+    </aside>
+
+    <section class="viewer-panel card">
+      <div class="card-head viewer-head">
+        <div>
+          <h2 id="drawingTitle">2. Blueprint Canvas &amp; OCR Coordinates</h2>
+          <p id="drawingMeta" class="muted">Upload a drawing or select a saved scan from Supabase.</p>
+        </div>
+        <div class="canvas-controls">
+          <select id="pageSelect" class="select hidden"></select>
+          <div class="zoom-group">
+            <button id="zoomOutBtn" type="button" class="btn-icon" title="Zoom Out">-</button>
+            <span id="zoomLabel" class="zoom-label">Fit</span>
+            <button id="zoomInBtn" type="button" class="btn-icon" title="Zoom In">+</button>
+            <button id="zoomFitBtn" type="button" class="btn-icon" title="Fit to Canvas">Fit</button>
+          </div>
+          <label class="toggle">
+            <input id="toggleBoxes" type="checkbox" checked />
+            <span>OCR Boxes</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="legend-bar">
+        <span class="legend-item"><i class="dot dot-dim"></i>Dimension / Tolerance / Thread</span>
+        <span class="legend-item"><i class="dot dot-mat"></i>Material / Finish</span>
+        <span class="legend-item"><i class="dot dot-title"></i>Title Block / GD&amp;T</span>
+        <span class="legend-item"><i class="dot dot-gen"></i>Notes / General</span>
+      </div>
+
+      <div class="canvas-stage" id="canvasStage">
+        <div class="canvas-empty" id="canvasEmpty">
+          <p>Waiting for blueprint upload or Supabase selection...</p>
+        </div>
+        <div class="canvas-wrapper hidden" id="canvasWrapper">
+          <img id="pageImage" alt="Preprocessed blueprint page" />
+          <svg id="overlaySvg" class="overlay-svg"></svg>
+        </div>
+      </div>
+
+      <div id="processBar" class="process-bar hidden">
+        <div class="process-info">
+          <div>
+            <span class="label">M17 Process Prediction:</span>
+            <strong id="predictedProcess">-</strong>
+            <span id="processConfidence" class="muted"></span>
+          </div>
+          <div id="processSignals" class="signals-list"></div>
+        </div>
+        <div class="process-confirm">
+          <label for="confirmProcessSelect">Confirm:</label>
+          <select id="confirmProcessSelect" class="select">
+            <option value="cnc_machining">CNC Machining</option>
+            <option value="sheet_metal">Sheet Metal</option>
+            <option value="casting_forging">Casting / Forging</option>
+            <option value="unknown">Unknown</option>
+          </select>
+          <button id="confirmProcessBtn" type="button" class="btn btn-primary btn-sm">Update in Supabase</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="results-panel card">
+      <div class="card-head">
+        <div>
+          <h2>3. Extracted Data &amp; Supabase Output</h2>
+          <p class="muted">Inspect categorized engineering text and exact database rows</p>
+        </div>
+        <span id="blockCountBadge" class="pill pill-blue">0 blocks</span>
+      </div>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="supabase">Supabase Output</button>
+        <button class="tab" data-tab="summary">Extracted Summary</button>
+        <button class="tab" data-tab="blocks">OCR Blocks</button>
+        <button class="tab" data-tab="raw">Raw Text</button>
+      </div>
+
+      <!-- TAB 1: SUPABASE OUTPUT INSPECTOR -->
+      <div id="tabSupabase" class="tab-content active">
+        <div id="supabaseEmpty" class="empty-state">Scan or select a drawing to inspect the exact rows saved in Supabase.</div>
+        <div id="supabaseInspector" class="supabase-inspector hidden">
+          <div class="sb-header-card">
+            <div>
+              <div class="sb-title-row">
+                <span id="sbSyncPill" class="pill pill-ok">Synced to Supabase</span>
+                <span id="sbProjectUrl" class="sb-url">-</span>
+              </div>
+              <p class="muted" id="sbVerifyMsg">Verify live database state anytime directly from PostgreSQL.</p>
+            </div>
+            <button id="verifySupabaseBtn" type="button" class="btn btn-primary btn-sm">Verify Live in Supabase</button>
+          </div>
+
+          <div class="sb-table-cards" id="sbTableCards"></div>
+
+          <div class="sb-section">
+            <div class="sb-section-head">
+              <h3>1. <code>public.m17_drawings</code> (Master Row)</h3>
+              <button id="copyDrawingIdBtn" type="button" class="btn-link">Copy ID</button>
+            </div>
+            <div class="kv-grid" id="sbDrawingKv"></div>
+          </div>
+
+          <div class="sb-section">
+            <h3>2. <code>public.m17_drawing_pages</code> (Page Metrics)</h3>
+            <div class="table-wrap compact-wrap">
+              <table class="ocr-table">
+                <thead>
+                  <tr>
+                    <th>Page</th>
+                    <th>Page UUID</th>
+                    <th>Resolution</th>
+                    <th>DPI</th>
+                    <th>Skew</th>
+                    <th>Vector</th>
+                  </tr>
+                </thead>
+                <tbody id="sbPagesTbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="sb-section">
+            <div class="sb-section-head">
+              <h3>3. <code>public.m17_ocr_blocks</code> (Persisted Rows)</h3>
+              <button id="toggleJsonBtn" type="button" class="btn-link">Show JSON Payload</button>
+            </div>
+            <div class="table-wrap compact-wrap">
+              <table class="ocr-table">
+                <thead>
+                  <tr>
+                    <th>Row ID</th>
+                    <th>Category</th>
+                    <th>Text Stored</th>
+                    <th>BBox (x, y, w, h)</th>
+                    <th>Parsed Metadata</th>
+                  </tr>
+                </thead>
+                <tbody id="sbBlocksTbody"></tbody>
+              </table>
+            </div>
+            <pre id="sbRawJson" class="raw-text hidden"></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: EXTRACTED SUMMARY -->
+      <div id="tabSummary" class="tab-content">
+        <div id="summaryGrid" class="summary-grid">
+          <div class="empty-state">No extracted summary yet.</div>
+        </div>
+      </div>
+
+      <!-- TAB 3: OCR BLOCKS -->
+      <div id="tabBlocks" class="tab-content">
+        <div class="filter-bar">
+          <input id="blockSearchInput" type="search" class="search-input" placeholder="Search scanned text (e.g. AL 6061, M8, Ra)..." />
+        </div>
+        <div id="categoryChips" class="chips"></div>
+        <div class="table-wrap">
+          <table class="ocr-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Category</th>
+                <th>Text</th>
+                <th>Conf</th>
+                <th>Source</th>
+              </tr>
+            </thead>
+            <tbody id="blocksTbody">
+              <tr><td colspan="5" class="empty-state">No OCR blocks yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 4: RAW TEXT -->
+      <div id="tabRaw" class="tab-content">
+        <div class="sb-section-head" style="margin-bottom: 8px;">
+          <span class="muted">Stored in <code>m17_drawings.raw_ocr_text</code></span>
+          <button id="copyRawTextBtn" type="button" class="btn-link">Copy Raw Text</button>
+        </div>
+        <pre id="rawTextBox" class="raw-text">No OCR text extracted yet.</pre>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+from functools import lru_cache
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application configuration loaded from environment variables / .env file."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    supabase_url: str = ""
+    supabase_key: str = ""
+    supabase_storage_bucket: str = "m17-drawings"
+    upload_to_supabase_storage: bool = False
+
+    ocr_engine: str = "easyocr"
+    ocr_languages: str = "en"
+    ocr_use_gpu: bool = False
+    render_dpi: int = 300
+    upload_dir: str = "uploads"
+    default_tenant_id: str = "default"
+
+    @property
+    def upload_path(self) -> Path:
+        path = Path(self.upload_dir)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @property
+    def is_supabase_configured(self) -> bool:
+        return bool(
+            self.supabase_url
+            and self.supabase_key
+            and "your-project-ref" not in self.supabase_url
+            and "your-supabase" not in self.supabase_key
+        )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

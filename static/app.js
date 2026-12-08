@@ -1,0 +1,680 @@
+const state = {
+  currentScan: null,
+  currentPageNum: 1,
+  activeCategory: "all",
+  searchQuery: "",
+  selectedBlockId: null,
+  zoomMode: "fit", // "fit" or numeric scale (0.5 .. 2.5)
+};
+
+const el = {
+  healthBadge: document.getElementById("healthBadge"),
+  supabaseBadge: document.getElementById("supabaseBadge"),
+  stepUpload: document.getElementById("stepUpload"),
+  stepPrep: document.getElementById("stepPrep"),
+  stepOcr: document.getElementById("stepOcr"),
+  stepDb: document.getElementById("stepDb"),
+  kpiStrip: document.getElementById("kpiStrip"),
+  kpiBlocks: document.getElementById("kpiBlocks"),
+  kpiConfidence: document.getElementById("kpiConfidence"),
+  kpiProcess: document.getElementById("kpiProcess"),
+  kpiProcessConf: document.getElementById("kpiProcessConf"),
+  kpiResolution: document.getElementById("kpiResolution"),
+  kpiPrepMeta: document.getElementById("kpiPrepMeta"),
+  kpiSupabaseStatus: document.getElementById("kpiSupabaseStatus"),
+  kpiSupabaseCounts: document.getElementById("kpiSupabaseCounts"),
+  dropZone: document.getElementById("dropZone"),
+  fileInput: document.getElementById("fileInput"),
+  browseBtn: document.getElementById("browseBtn"),
+  sampleBtn: document.getElementById("sampleBtn"),
+  tenantInput: document.getElementById("tenantInput"),
+  scanProgress: document.getElementById("scanProgress"),
+  scanProgressText: document.getElementById("scanProgressText"),
+  persistenceBanner: document.getElementById("persistenceBanner"),
+  historyList: document.getElementById("historyList"),
+  historySourceLabel: document.getElementById("historySourceLabel"),
+  refreshHistoryBtn: document.getElementById("refreshHistoryBtn"),
+  drawingTitle: document.getElementById("drawingTitle"),
+  drawingMeta: document.getElementById("drawingMeta"),
+  pageSelect: document.getElementById("pageSelect"),
+  zoomOutBtn: document.getElementById("zoomOutBtn"),
+  zoomInBtn: document.getElementById("zoomInBtn"),
+  zoomFitBtn: document.getElementById("zoomFitBtn"),
+  zoomLabel: document.getElementById("zoomLabel"),
+  toggleBoxes: document.getElementById("toggleBoxes"),
+  canvasEmpty: document.getElementById("canvasEmpty"),
+  canvasWrapper: document.getElementById("canvasWrapper"),
+  pageImage: document.getElementById("pageImage"),
+  overlaySvg: document.getElementById("overlaySvg"),
+  processBar: document.getElementById("processBar"),
+  predictedProcess: document.getElementById("predictedProcess"),
+  processConfidence: document.getElementById("processConfidence"),
+  processSignals: document.getElementById("processSignals"),
+  confirmProcessSelect: document.getElementById("confirmProcessSelect"),
+  confirmProcessBtn: document.getElementById("confirmProcessBtn"),
+  blockCountBadge: document.getElementById("blockCountBadge"),
+  supabaseEmpty: document.getElementById("supabaseEmpty"),
+  supabaseInspector: document.getElementById("supabaseInspector"),
+  sbSyncPill: document.getElementById("sbSyncPill"),
+  sbProjectUrl: document.getElementById("sbProjectUrl"),
+  sbVerifyMsg: document.getElementById("sbVerifyMsg"),
+  verifySupabaseBtn: document.getElementById("verifySupabaseBtn"),
+  sbTableCards: document.getElementById("sbTableCards"),
+  sbDrawingKv: document.getElementById("sbDrawingKv"),
+  copyDrawingIdBtn: document.getElementById("copyDrawingIdBtn"),
+  sbPagesTbody: document.getElementById("sbPagesTbody"),
+  sbBlocksTbody: document.getElementById("sbBlocksTbody"),
+  toggleJsonBtn: document.getElementById("toggleJsonBtn"),
+  sbRawJson: document.getElementById("sbRawJson"),
+  summaryGrid: document.getElementById("summaryGrid"),
+  blockSearchInput: document.getElementById("blockSearchInput"),
+  categoryChips: document.getElementById("categoryChips"),
+  blocksTbody: document.getElementById("blocksTbody"),
+  rawTextBox: document.getElementById("rawTextBox"),
+  copyRawTextBtn: document.getElementById("copyRawTextBtn"),
+};
+
+function setPipelineStage(stage) {
+  const steps = [el.stepUpload, el.stepPrep, el.stepOcr, el.stepDb];
+  steps.forEach((s) => s.classList.remove("active", "done"));
+  if (stage === "scanning") {
+    el.stepUpload.classList.add("done");
+    el.stepPrep.classList.add("done");
+    el.stepOcr.classList.add("active");
+  } else if (stage === "done") {
+    steps.forEach((s) => s.classList.add("done"));
+  }
+}
+
+async function checkHealth() {
+  try {
+    const res = await fetch("/api/health");
+    const data = await res.json();
+    el.healthBadge.textContent = `OCR: ${data.ocr_engine.toUpperCase()} Ready`;
+    el.healthBadge.className = "pill pill-ok";
+
+    if (data.supabase_connected && data.supabase_tables_ready) {
+      el.supabaseBadge.textContent = "Supabase: Live Connected";
+      el.supabaseBadge.className = "pill pill-ok";
+    } else if (data.supabase_configured) {
+      el.supabaseBadge.textContent = "Supabase: Schema Needed";
+      el.supabaseBadge.className = "pill pill-warn";
+    } else {
+      el.supabaseBadge.textContent = "Supabase: Not Configured";
+      el.supabaseBadge.className = "pill pill-warn";
+    }
+  } catch {
+    el.healthBadge.textContent = "API Offline";
+    el.healthBadge.className = "pill pill-warn";
+  }
+}
+
+async function loadHistory(autoSelectFirst = false) {
+  try {
+    const res = await fetch("/api/m17/drawings?limit=25");
+    const data = await res.json();
+    const drawings = data.drawings || [];
+    el.historySourceLabel.textContent = data.from_supabase
+      ? `${drawings.length} record(s) from Supabase`
+      : `${drawings.length} record(s) from local fallback`;
+
+    if (!drawings.length) {
+      el.historyList.innerHTML = '<li class="empty-state">No drawings scanned yet.</li>';
+      return;
+    }
+
+    const activeId = state.currentScan?.drawing?.id;
+    el.historyList.innerHTML = drawings
+      .map(
+        (d) => `
+        <li class="history-item ${d.id === activeId ? "active" : ""}" data-id="${d.id}">
+          <div class="history-item-top">
+            <span class="history-item-title">${escapeHtml(d.filename)}</span>
+            <span class="mini-tag">${d.ocr_block_count} blk</span>
+          </div>
+          <div class="history-item-meta">
+            ${formatProcess(d.confirmed_process || d.predicted_process)} &bull; ${d.page_count}p &bull; ${formatShortDate(d.created_at)}
+          </div>
+        </li>`
+      )
+      .join("");
+
+    el.historyList.querySelectorAll(".history-item").forEach((item) => {
+      item.addEventListener("click", () => fetchDrawing(item.dataset.id));
+    });
+
+    if (autoSelectFirst && !state.currentScan && drawings.length > 0) {
+      await fetchDrawing(drawings[0].id);
+    }
+  } catch {
+    el.historyList.innerHTML = '<li class="empty-state">Failed to load history.</li>';
+  }
+}
+
+function setLoading(loading, message = "Running Vision Prep & EasyOCR...") {
+  el.scanProgressText.textContent = message;
+  el.scanProgress.classList.toggle("hidden", !loading);
+  el.browseBtn.disabled = loading;
+  el.sampleBtn.disabled = loading;
+}
+
+async function uploadAndScan(file) {
+  setPipelineStage("scanning");
+  setLoading(true, `Scanning ${file.name} (300 DPI + EasyOCR + Supabase)...`);
+  const form = new FormData();
+  form.append("file", file);
+  form.append("tenant_id", el.tenantInput.value.trim() || "default");
+
+  try {
+    const res = await fetch("/api/m17/drawings/scan", { method: "POST", body: form });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Upload failed");
+    renderScanResult(data);
+    await loadHistory();
+  } catch (err) {
+    showBanner(false, err.message);
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function runSampleScan() {
+  setPipelineStage("scanning");
+  setLoading(true, "Generating CNC blueprint, scanning OCR & saving to Supabase...");
+  try {
+    const tenant = encodeURIComponent(el.tenantInput.value.trim() || "default");
+    const res = await fetch(`/api/m17/drawings/scan-sample?tenant_id=${tenant}`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Sample scan failed");
+    renderScanResult(data);
+    await loadHistory();
+  } catch (err) {
+    showBanner(false, err.message);
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function fetchDrawing(drawingId) {
+  setLoading(true, "Loading drawing & OCR blocks from Supabase...");
+  try {
+    const res = await fetch(`/api/m17/drawings/${drawingId}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Failed to load drawing");
+    renderScanResult(data);
+    await loadHistory();
+  } catch (err) {
+    showBanner(false, err.message);
+  } finally {
+    setLoading(false);
+  }
+}
+
+function showBanner(savedToSupabase, note) {
+  el.persistenceBanner.classList.remove("hidden", "banner-ok", "banner-warn");
+  el.persistenceBanner.classList.add(savedToSupabase ? "banner-ok" : "banner-warn");
+  el.persistenceBanner.textContent = note;
+}
+
+function renderScanResult(scan) {
+  state.currentScan = scan;
+  state.activeCategory = "all";
+  state.searchQuery = "";
+  state.selectedBlockId = null;
+  state.currentPageNum = scan.pages.length ? scan.pages[0].page_number : 1;
+  el.blockSearchInput.value = "";
+
+  setPipelineStage("done");
+  showBanner(scan.saved_to_supabase, scan.persistence_note);
+
+  const d = scan.drawing;
+  const blocks = scan.blocks || [];
+  const pages = scan.pages || [];
+  const firstPage = pages[0];
+  const avgConf = blocks.length
+    ? Math.round((blocks.reduce((a, b) => a + (b.confidence || 0), 0) / blocks.length) * 100)
+    : 0;
+
+  // KPI strip
+  el.kpiStrip.classList.remove("hidden");
+  el.kpiBlocks.textContent = String(d.ocr_block_count);
+  el.kpiConfidence.textContent = `Avg OCR confidence: ${avgConf}%`;
+  el.kpiProcess.textContent = formatProcess(d.confirmed_process || d.predicted_process);
+  el.kpiProcessConf.textContent = d.confirmed_process
+    ? "Confirmed by reviewer"
+    : `${Math.round((d.process_confidence || 0) * 100)}% keyword confidence`;
+  el.kpiResolution.textContent = firstPage ? `${firstPage.width_px} × ${firstPage.height_px}` : "-";
+  el.kpiPrepMeta.textContent = firstPage
+    ? `${firstPage.dpi} DPI • Skew ${firstPage.skew_angle_deg}° • ${firstPage.is_vector_pdf ? "Vector PDF" : "Raster OCR"}`
+    : "-";
+  el.kpiSupabaseStatus.textContent = scan.saved_to_supabase ? "Synced" : "Fallback";
+  el.kpiSupabaseCounts.textContent = `1 drawing • ${pages.length} page • ${blocks.length} blocks (${d.processing_ms ?? 0} ms)`;
+
+  // Viewer metadata
+  el.drawingTitle.textContent = d.filename;
+  el.drawingMeta.textContent = `Drawing UUID: ${d.id} • Tenant: ${d.tenant_id}`;
+  el.blockCountBadge.textContent = `${d.ocr_block_count} blocks`;
+  el.rawTextBox.textContent = d.raw_ocr_text || "(No text detected)";
+
+  if (pages.length > 1) {
+    el.pageSelect.innerHTML = pages.map((p) => `<option value="${p.page_number}">Page ${p.page_number}</option>`).join("");
+    el.pageSelect.value = String(state.currentPageNum);
+    el.pageSelect.classList.remove("hidden");
+  } else {
+    el.pageSelect.classList.add("hidden");
+  }
+
+  // Process bar
+  el.processBar.classList.remove("hidden");
+  el.predictedProcess.textContent = formatProcess(d.confirmed_process || d.predicted_process);
+  el.processConfidence.textContent = d.confirmed_process
+    ? "(Confirmed)"
+    : `(${Math.round((d.process_confidence || 0) * 100)}% confidence)`;
+  el.confirmProcessSelect.value = d.confirmed_process || d.predicted_process || "unknown";
+  el.processSignals.innerHTML = (d.process_signals || [])
+    .map((s) => `<span class="signal-tag">${escapeHtml(s)}</span>`)
+    .join("");
+
+  renderSupabaseInspector(scan);
+  renderExtractedSummary(blocks);
+  renderCategoryChips(scan.category_counts || {});
+  renderCurrentPage();
+  renderBlocksTable();
+}
+
+function renderSupabaseInspector(scan) {
+  el.supabaseEmpty.classList.add("hidden");
+  el.supabaseInspector.classList.remove("hidden");
+
+  const receipt = scan.supabase_receipt || {
+    target_url: "-",
+    tables_written: {
+      m17_drawings: 1,
+      m17_drawing_pages: (scan.pages || []).length,
+      m17_ocr_blocks: (scan.blocks || []).length,
+    },
+  };
+  const d = scan.drawing;
+  const pages = scan.pages || [];
+  const blocks = scan.blocks || [];
+
+  el.sbSyncPill.textContent = scan.saved_to_supabase ? "Live Supabase Postgres" : "Local Fallback Mode";
+  el.sbSyncPill.className = `pill ${scan.saved_to_supabase ? "pill-ok" : "pill-warn"}`;
+  el.sbProjectUrl.textContent = receipt.target_url || "-";
+  el.sbVerifyMsg.textContent = scan.persistence_note;
+
+  const counts = receipt.tables_written || {};
+  el.sbTableCards.innerHTML = [
+    ["m17_drawings", counts.m17_drawings ?? 1],
+    ["m17_drawing_pages", counts.m17_drawing_pages ?? pages.length],
+    ["m17_ocr_blocks", counts.m17_ocr_blocks ?? blocks.length],
+  ]
+    .map(
+      ([tbl, n]) => `
+      <div class="sb-table-card">
+        <div class="sb-table-name">${tbl}</div>
+        <div class="sb-table-count">${n} row${n === 1 ? "" : "s"}</div>
+      </div>`
+    )
+    .join("");
+
+  const kvEntries = [
+    ["id", d.id],
+    ["tenant_id", d.tenant_id],
+    ["filename", d.filename],
+    ["status", d.status],
+    ["predicted_process", `${d.predicted_process} (${Math.round((d.process_confidence || 0) * 100)}%)`],
+    ["confirmed_process", d.confirmed_process || "null (pending review)"],
+    ["ocr_engine", d.ocr_engine],
+    ["processing_ms", `${d.processing_ms ?? 0} ms`],
+  ];
+  el.sbDrawingKv.innerHTML = kvEntries
+    .map(
+      ([k, v]) => `
+      <div class="kv-item">
+        <div class="kv-key">${escapeHtml(k)}</div>
+        <div class="kv-val">${escapeHtml(v)}</div>
+      </div>`
+    )
+    .join("");
+
+  el.sbPagesTbody.innerHTML = pages
+    .map(
+      (p) => `
+      <tr>
+        <td>${p.page_number}</td>
+        <td><code>${escapeHtml((p.id || "").slice(0, 8))}...</code></td>
+        <td>${p.width_px} &times; ${p.height_px}</td>
+        <td>${p.dpi}</td>
+        <td>${p.skew_angle_deg}&deg;</td>
+        <td>${p.is_vector_pdf ? "Yes" : "No"}</td>
+      </tr>`
+    )
+    .join("");
+
+  el.sbBlocksTbody.innerHTML = blocks
+    .map(
+      (b) => `
+      <tr class="${state.selectedBlockId === b.id ? "active" : ""}" data-block-id="${b.id}">
+        <td><code>${escapeHtml((b.id || "").slice(0, 8))}...</code></td>
+        <td><span class="cat-badge cat-${b.category}">${escapeHtml(b.category)}</span></td>
+        <td>${escapeHtml(b.text)}</td>
+        <td><code>(${Math.round(b.bbox_x)}, ${Math.round(b.bbox_y)}, ${Math.round(b.bbox_w)}, ${Math.round(b.bbox_h)})</code></td>
+        <td><code>${escapeHtml(Object.keys(b.parsed_metadata || {}).length ? JSON.stringify(b.parsed_metadata) : "{}")}</code></td>
+      </tr>`
+    )
+    .join("");
+
+  el.sbBlocksTbody.querySelectorAll("tr[data-block-id]").forEach((row) => {
+    row.addEventListener("click", () => selectBlockById(row.dataset.blockId));
+  });
+
+  el.sbRawJson.textContent = JSON.stringify(
+    {
+      m17_drawings: d,
+      m17_drawing_pages: pages,
+      m17_ocr_blocks_sample: blocks.slice(0, 10),
+    },
+    null,
+    2
+  );
+}
+
+function renderExtractedSummary(blocks) {
+  if (!blocks.length) {
+    el.summaryGrid.innerHTML = '<div class="empty-state">No OCR blocks detected.</div>';
+    return;
+  }
+
+  const groups = [
+    { title: "Title Block & Metadata", cats: ["title_block"] },
+    { title: "Material & Surface Finish", cats: ["material", "surface_finish"] },
+    { title: "Dimensions, Tolerances & Threads", cats: ["dimension", "tolerance", "thread"] },
+    { title: "GD&T & Engineering Notes", cats: ["gdt", "note", "general"] },
+  ];
+
+  el.summaryGrid.innerHTML = groups
+    .map((g) => {
+      const items = blocks.filter((b) => g.cats.includes(b.category));
+      if (!items.length) return "";
+      return `
+        <div class="summary-card">
+          <h3>${escapeHtml(g.title)} (${items.length})</h3>
+          <div class="summary-tags">
+            ${items
+              .map(
+                (b) =>
+                  `<span class="summary-tag" title="Confidence ${Math.round((b.confidence || 0) * 100)}%">${escapeHtml(b.text)}</span>`
+              )
+              .join("")}
+          </div>
+        </div>`;
+    })
+    .filter(Boolean)
+    .join("");
+}
+
+function renderCategoryChips(counts) {
+  const entries = Object.entries(counts);
+  const total = entries.reduce((acc, [, n]) => acc + n, 0);
+  const chips = [
+    `<button class="chip ${state.activeCategory === "all" ? "active" : ""}" data-cat="all">All (${total})</button>`,
+    ...entries.map(
+      ([cat, n]) =>
+        `<button class="chip ${state.activeCategory === cat ? "active" : ""}" data-cat="${cat}">${cat} (${n})</button>`
+    ),
+  ];
+  el.categoryChips.innerHTML = chips.join("");
+  el.categoryChips.querySelectorAll(".chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.activeCategory = btn.dataset.cat;
+      renderCategoryChips(counts);
+      renderOverlayBoxes();
+      renderBlocksTable();
+    });
+  });
+}
+
+function getFilteredPageBlocks() {
+  if (!state.currentScan) return [];
+  const q = state.searchQuery.trim().toLowerCase();
+  return (state.currentScan.blocks || []).filter((b) => {
+    if (b.page_number !== state.currentPageNum) return false;
+    if (state.activeCategory !== "all" && b.category !== state.activeCategory) return false;
+    if (q && !b.text.toLowerCase().includes(q) && !b.category.toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
+function applyZoom() {
+  if (state.zoomMode === "fit") {
+    el.canvasWrapper.style.width = "100%";
+    el.zoomLabel.textContent = "Fit";
+  } else {
+    el.canvasWrapper.style.width = `${Math.round(state.zoomMode * 100)}%`;
+    el.zoomLabel.textContent = `${Math.round(state.zoomMode * 100)}%`;
+  }
+}
+
+function renderCurrentPage() {
+  const scan = state.currentScan;
+  if (!scan || !scan.pages.length) return;
+  const page = scan.pages.find((p) => p.page_number === state.currentPageNum) || scan.pages[0];
+
+  el.canvasEmpty.classList.add("hidden");
+  el.canvasWrapper.classList.remove("hidden");
+  el.pageImage.src = page.preprocessed_image_url || `/uploads/${scan.drawing.id}/page_${page.page_number}.png`;
+  el.overlaySvg.setAttribute("viewBox", `0 0 ${page.width_px} ${page.height_px}`);
+  applyZoom();
+  renderOverlayBoxes();
+}
+
+function selectBlockById(blockId) {
+  state.selectedBlockId = blockId;
+  renderOverlayBoxes();
+  renderBlocksTable();
+  if (state.currentScan) {
+    renderSupabaseInspector(state.currentScan);
+  }
+}
+
+function renderOverlayBoxes() {
+  if (!el.toggleBoxes.checked) {
+    el.overlaySvg.innerHTML = "";
+    return;
+  }
+
+  const blocks = getFilteredPageBlocks();
+  el.overlaySvg.innerHTML = blocks
+    .map((b) => {
+      const isActive = state.selectedBlockId === b.id ? "active" : "";
+      return `<rect class="ocr-rect cat-${b.category} ${isActive}"
+        data-block-id="${b.id}"
+        x="${b.bbox_x}" y="${b.bbox_y}" width="${b.bbox_w}" height="${b.bbox_h}">
+        <title>${escapeHtml(b.text)} (${Math.round((b.confidence || 0) * 100)}%)</title>
+      </rect>`;
+    })
+    .join("");
+
+  el.overlaySvg.querySelectorAll(".ocr-rect").forEach((rect) => {
+    rect.addEventListener("click", () => selectBlockById(rect.dataset.blockId));
+  });
+}
+
+function renderBlocksTable() {
+  const blocks = getFilteredPageBlocks();
+  if (!blocks.length) {
+    el.blocksTbody.innerHTML = '<tr><td colspan="5" class="empty-state">No matching OCR blocks on this page.</td></tr>';
+    return;
+  }
+
+  el.blocksTbody.innerHTML = blocks
+    .map(
+      (b, idx) => `
+      <tr class="${state.selectedBlockId === b.id ? "active" : ""}" data-block-id="${b.id}">
+        <td>${idx + 1}</td>
+        <td><span class="cat-badge cat-${b.category}">${escapeHtml(b.category)}</span></td>
+        <td>${escapeHtml(b.text)}</td>
+        <td>${Math.round((b.confidence || 0) * 100)}%</td>
+        <td>${escapeHtml(b.source_type)}</td>
+      </tr>`
+    )
+    .join("");
+
+  el.blocksTbody.querySelectorAll("tr[data-block-id]").forEach((row) => {
+    row.addEventListener("click", () => selectBlockById(row.dataset.blockId));
+  });
+}
+
+function formatProcess(value) {
+  const labels = {
+    cnc_machining: "CNC Machining",
+    sheet_metal: "Sheet Metal",
+    casting_forging: "Casting / Forging",
+    unknown: "Unknown",
+  };
+  return labels[value] || value;
+}
+
+function formatShortDate(iso) {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// Event wiring
+el.browseBtn.addEventListener("click", () => el.fileInput.click());
+el.fileInput.addEventListener("change", (e) => {
+  if (e.target.files && e.target.files[0]) {
+    uploadAndScan(e.target.files[0]);
+    e.target.value = "";
+  }
+});
+
+el.dropZone.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  el.dropZone.classList.add("dragover");
+});
+el.dropZone.addEventListener("dragleave", () => el.dropZone.classList.remove("dragover"));
+el.dropZone.addEventListener("drop", (e) => {
+  e.preventDefault();
+  el.dropZone.classList.remove("dragover");
+  if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+    uploadAndScan(e.dataTransfer.files[0]);
+  }
+});
+
+el.sampleBtn.addEventListener("click", runSampleScan);
+el.refreshHistoryBtn.addEventListener("click", () => loadHistory(false));
+el.toggleBoxes.addEventListener("change", renderOverlayBoxes);
+el.pageSelect.addEventListener("change", (e) => {
+  state.currentPageNum = Number(e.target.value);
+  state.selectedBlockId = null;
+  renderCurrentPage();
+  renderBlocksTable();
+});
+
+el.zoomInBtn.addEventListener("click", () => {
+  const cur = state.zoomMode === "fit" ? 1.0 : state.zoomMode;
+  state.zoomMode = Math.min(2.5, Number((cur + 0.25).toFixed(2)));
+  applyZoom();
+});
+el.zoomOutBtn.addEventListener("click", () => {
+  const cur = state.zoomMode === "fit" ? 1.0 : state.zoomMode;
+  state.zoomMode = Math.max(0.5, Number((cur - 0.25).toFixed(2)));
+  applyZoom();
+});
+el.zoomFitBtn.addEventListener("click", () => {
+  state.zoomMode = "fit";
+  applyZoom();
+});
+
+el.blockSearchInput.addEventListener("input", (e) => {
+  state.searchQuery = e.target.value;
+  renderOverlayBoxes();
+  renderBlocksTable();
+});
+
+el.confirmProcessBtn.addEventListener("click", async () => {
+  if (!state.currentScan) return;
+  const drawingId = state.currentScan.drawing.id;
+  const confirmed = el.confirmProcessSelect.value;
+  const res = await fetch(`/api/m17/drawings/${drawingId}/process`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ confirmed_process: confirmed }),
+  });
+  if (res.ok) {
+    const updated = await res.json();
+    state.currentScan.drawing = updated;
+    el.predictedProcess.textContent = formatProcess(updated.confirmed_process);
+    el.processConfidence.textContent = "(Confirmed)";
+    el.kpiProcess.textContent = formatProcess(updated.confirmed_process);
+    el.kpiProcessConf.textContent = "Confirmed by reviewer";
+    renderSupabaseInspector(state.currentScan);
+    await loadHistory(false);
+  }
+});
+
+el.verifySupabaseBtn.addEventListener("click", async () => {
+  if (!state.currentScan) return;
+  el.verifySupabaseBtn.disabled = true;
+  el.verifySupabaseBtn.textContent = "Querying Supabase...";
+  try {
+    const res = await fetch(`/api/m17/drawings/${state.currentScan.drawing.id}/verify`);
+    const v = await res.json();
+    el.sbVerifyMsg.textContent = v.message;
+    el.sbSyncPill.textContent = v.verified ? "Live Query Verified" : "Verification Failed";
+    el.sbSyncPill.className = `pill ${v.verified ? "pill-ok" : "pill-warn"}`;
+  } finally {
+    el.verifySupabaseBtn.disabled = false;
+    el.verifySupabaseBtn.textContent = "Verify Live in Supabase";
+  }
+});
+
+el.toggleJsonBtn.addEventListener("click", () => {
+  const hidden = el.sbRawJson.classList.toggle("hidden");
+  el.toggleJsonBtn.textContent = hidden ? "Show JSON Payload" : "Hide JSON Payload";
+});
+
+el.copyDrawingIdBtn.addEventListener("click", async () => {
+  if (!state.currentScan) return;
+  await navigator.clipboard.writeText(state.currentScan.drawing.id);
+  el.copyDrawingIdBtn.textContent = "Copied!";
+  setTimeout(() => { el.copyDrawingIdBtn.textContent = "Copy ID"; }, 1200);
+});
+
+el.copyRawTextBtn.addEventListener("click", async () => {
+  await navigator.clipboard.writeText(el.rawTextBox.textContent);
+  el.copyRawTextBtn.textContent = "Copied!";
+  setTimeout(() => { el.copyRawTextBtn.textContent = "Copy Raw Text"; }, 1200);
+});
+
+document.querySelectorAll(".tab").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+    document.querySelectorAll(".tab-content").forEach((c) => c.classList.remove("active"));
+    tab.classList.add("active");
+    const map = {
+      supabase: "tabSupabase",
+      summary: "tabSummary",
+      blocks: "tabBlocks",
+      raw: "tabRaw",
+    };
+    document.getElementById(map[tab.dataset.tab]).classList.add("active");
+  });
+});
+
+checkHealth();
+loadHistory(true);

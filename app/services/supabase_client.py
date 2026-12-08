@@ -1,0 +1,440 @@
+from __future__ import annotations
+
+import json
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from supabase import Client, create_client
+
+from app.config import get_settings
+from app.models.schemas import (
+    DrawingPageOut,
+    DrawingRecordOut,
+    OcrBlockCreate,
+    OcrBlockOut,
+    ProcessPrediction,
+    ProcessType,
+)
+
+
+_LOCAL_STORE_LOCK = threading.Lock()
+
+
+class SupabaseService:
+    """Handles persistence of M17 drawings, pages, and OCR blocks in Supabase."""
+
+    def __init__(self) -> None:
+        self.settings = get_settings()
+        self._client: Client | None = None
+
+    @property
+    def client(self) -> Client | None:
+        if not self.settings.is_supabase_configured:
+            return None
+        if self._client is None:
+            self._client = create_client(
+                self.settings.supabase_url,
+                self.settings.supabase_key,
+            )
+        return self._client
+
+    def _local_store_path(self) -> Path:
+        return self.settings.upload_path / "local_fallback_store.json"
+
+    def _read_local_store(self) -> dict[str, Any]:
+        path = self._local_store_path()
+        if not path.exists():
+            return {"drawings": []}
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return {"drawings": []}
+
+    def _write_local_store(self, data: dict[str, Any]) -> None:
+        path = self._local_store_path()
+        path.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
+
+    def check_health(self) -> dict[str, Any]:
+        if not self.settings.is_supabase_configured:
+            return {
+                "supabase_configured": False,
+                "supabase_connected": False,
+                "supabase_tables_ready": False,
+                "supabase_message": "SUPABASE_URL / SUPABASE_KEY not configured in .env yet.",
+            }
+
+        try:
+            assert self.client is not None
+            self.client.table("m17_drawings").select("id").limit(1).execute()
+            return {
+                "supabase_configured": True,
+                "supabase_connected": True,
+                "supabase_tables_ready": True,
+                "supabase_message": "Connected to Supabase and m17_drawings table is ready.",
+            }
+        except Exception as exc:
+            msg = str(exc)
+            tables_missing = "m17_drawings" in msg or "42P01" in msg or "PGRST205" in msg
+            return {
+                "supabase_configured": True,
+                "supabase_connected": not tables_missing or "200" in msg,
+                "supabase_tables_ready": False,
+                "supabase_message": f"Supabase check failed: {msg}",
+            }
+
+    def _upload_file_to_storage(
+        self, local_path: Path, remote_path: str, content_type: str
+    ) -> str | None:
+        if not self.settings.upload_to_supabase_storage or self.client is None:
+            return None
+        try:
+            data = local_path.read_bytes()
+            self.client.storage.from_(self.settings.supabase_storage_bucket).upload(
+                path=remote_path,
+                file=data,
+                file_options={"content-type": content_type, "upsert": "true"},
+            )
+            return remote_path
+        except Exception:
+            return None
+
+    def save_scan_result(
+        self,
+        *,
+        drawing_id: str,
+        tenant_id: str,
+        filename: str,
+        file_type: str,
+        file_size_bytes: int,
+        raw_file_path: Path,
+        pages: list[DrawingPageOut],
+        blocks: list[OcrBlockCreate],
+        raw_ocr_text: str,
+        prediction: ProcessPrediction,
+        processing_ms: int,
+        metadata: dict[str, Any] | None = None,
+    ) -> tuple[bool, str, DrawingRecordOut, list[DrawingPageOut], list[OcrBlockOut]]:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        storage_path = None
+
+        drawing_payload = {
+            "id": drawing_id,
+            "tenant_id": tenant_id,
+            "filename": filename,
+            "file_type": file_type,
+            "file_size_bytes": file_size_bytes,
+            "storage_path": storage_path,
+            "page_count": len(pages),
+            "predicted_process": prediction.predicted_process,
+            "process_confidence": prediction.confidence,
+            "process_signals": prediction.signals,
+            "confirmed_process": None,
+            "status": "ocr_completed",
+            "raw_ocr_text": raw_ocr_text,
+            "ocr_block_count": len(blocks),
+            "ocr_engine": self.settings.ocr_engine,
+            "processing_ms": processing_ms,
+            "metadata": metadata or {},
+        }
+
+        if self.client is not None:
+            try:
+                content_type = "application/pdf" if file_type == "pdf" else f"image/{file_type}"
+                uploaded_remote = self._upload_file_to_storage(
+                    raw_file_path, f"{tenant_id}/{drawing_id}/{filename}", content_type
+                )
+                if uploaded_remote:
+                    drawing_payload["storage_path"] = uploaded_remote
+
+                drawing_res = (
+                    self.client.table("m17_drawings")
+                    .insert(drawing_payload)
+                    .execute()
+                )
+                saved_drawing_row = drawing_res.data[0]
+
+                page_rows_payload = []
+                for p in pages:
+                    if p.preprocessed_image_path and self.settings.upload_to_supabase_storage:
+                        self._upload_file_to_storage(
+                            Path(p.preprocessed_image_path),
+                            f"{tenant_id}/{drawing_id}/page_{p.page_number}.png",
+                            "image/png",
+                        )
+                    page_rows_payload.append(
+                        {
+                            "drawing_id": drawing_id,
+                            "page_number": p.page_number,
+                            "dpi": p.dpi,
+                            "width_px": p.width_px,
+                            "height_px": p.height_px,
+                            "skew_angle_deg": p.skew_angle_deg,
+                            "is_vector_pdf": p.is_vector_pdf,
+                            "preprocessed_image_path": p.preprocessed_image_path,
+                            "page_raw_text": p.page_raw_text,
+                        }
+                    )
+
+                pages_res = (
+                    self.client.table("m17_drawing_pages")
+                    .insert(page_rows_payload)
+                    .execute()
+                )
+                saved_pages = [
+                    DrawingPageOut(
+                        **row,
+                        preprocessed_image_url=f"/uploads/{drawing_id}/page_{row['page_number']}.png",
+                    )
+                    for row in pages_res.data
+                ]
+                page_id_by_num = {p.page_number: p.id for p in saved_pages}
+
+                saved_blocks: list[OcrBlockOut] = []
+                if blocks:
+                    block_payloads = [
+                        {
+                            "drawing_id": drawing_id,
+                            "page_id": page_id_by_num.get(b.page_number),
+                            "page_number": b.page_number,
+                            "text": b.text,
+                            "normalized_text": b.normalized_text,
+                            "confidence": b.confidence,
+                            "bbox_x": b.bbox_x,
+                            "bbox_y": b.bbox_y,
+                            "bbox_w": b.bbox_w,
+                            "bbox_h": b.bbox_h,
+                            "polygon": b.polygon,
+                            "source_type": b.source_type,
+                            "category": b.category,
+                            "parsed_metadata": b.parsed_metadata,
+                        }
+                        for b in blocks
+                    ]
+                    # Insert in batches of 200 rows
+                    for idx in range(0, len(block_payloads), 200):
+                        chunk = block_payloads[idx : idx + 200]
+                        blk_res = self.client.table("m17_ocr_blocks").insert(chunk).execute()
+                        saved_blocks.extend(OcrBlockOut(**row) for row in blk_res.data)
+
+                return (
+                    True,
+                    "Saved drawing, pages, and OCR blocks to Supabase.",
+                    DrawingRecordOut(**saved_drawing_row),
+                    saved_pages,
+                    saved_blocks,
+                )
+            except Exception as exc:
+                note = (
+                    f"Supabase insert failed ({exc}). "
+                    "Saved to local fallback store instead; run supabase/migrations/001_m17_ocr_schema.sql and verify .env."
+                )
+        else:
+            note = (
+                "Supabase credentials not configured in .env. "
+                "Saved to local fallback store; add SUPABASE_URL and SUPABASE_KEY to persist in Supabase."
+            )
+
+        # Local fallback persistence when Supabase isn't configured/reachable yet
+        drawing_out = DrawingRecordOut(
+            **drawing_payload,
+            created_at=datetime.fromisoformat(now_iso),
+            updated_at=datetime.fromisoformat(now_iso),
+        )
+        pages_out = [
+            DrawingPageOut(
+                **p.model_dump(exclude={"id", "drawing_id", "created_at"}),
+                id=f"{drawing_id}-p{p.page_number}",
+                drawing_id=drawing_id,
+                created_at=datetime.fromisoformat(now_iso),
+            )
+            for p in pages
+        ]
+        blocks_out = [
+            OcrBlockOut(
+                **b.model_dump(),
+                id=f"{drawing_id}-b{i + 1}",
+                drawing_id=drawing_id,
+                page_id=f"{drawing_id}-p{b.page_number}",
+                created_at=datetime.fromisoformat(now_iso),
+            )
+            for i, b in enumerate(blocks)
+        ]
+
+        with _LOCAL_STORE_LOCK:
+            store = self._read_local_store()
+            store["drawings"].insert(
+                0,
+                {
+                    "drawing": drawing_out.model_dump(mode="json"),
+                    "pages": [p.model_dump(mode="json") for p in pages_out],
+                    "blocks": [b.model_dump(mode="json") for b in blocks_out],
+                },
+            )
+            store["drawings"] = store["drawings"][:50]
+            self._write_local_store(store)
+
+        return False, note, drawing_out, pages_out, blocks_out
+
+    def list_drawings(self, tenant_id: str | None = None, limit: int = 25) -> tuple[bool, list[DrawingRecordOut]]:
+        if self.client is not None:
+            try:
+                query = self.client.table("m17_drawings").select("*").order("created_at", desc=True).limit(limit)
+                if tenant_id:
+                    query = query.eq("tenant_id", tenant_id)
+                res = query.execute()
+                return True, [DrawingRecordOut(**row) for row in res.data]
+            except Exception:
+                pass
+
+        store = self._read_local_store()
+        rows = [DrawingRecordOut(**item["drawing"]) for item in store.get("drawings", [])]
+        if tenant_id:
+            rows = [r for r in rows if r.tenant_id == tenant_id]
+        return False, rows[:limit]
+
+    def get_drawing(
+        self, drawing_id: str
+    ) -> tuple[bool, DrawingRecordOut, list[DrawingPageOut], list[OcrBlockOut]] | None:
+        if self.client is not None:
+            try:
+                d_res = self.client.table("m17_drawings").select("*").eq("id", drawing_id).limit(1).execute()
+                if d_res.data:
+                    p_res = (
+                        self.client.table("m17_drawing_pages")
+                        .select("*")
+                        .eq("drawing_id", drawing_id)
+                        .order("page_number")
+                        .execute()
+                    )
+                    b_res = (
+                        self.client.table("m17_ocr_blocks")
+                        .select("*")
+                        .eq("drawing_id", drawing_id)
+                        .order("page_number")
+                        .execute()
+                    )
+                    pages = [
+                        DrawingPageOut(
+                            **row,
+                            preprocessed_image_url=f"/uploads/{drawing_id}/page_{row['page_number']}.png",
+                        )
+                        for row in p_res.data
+                    ]
+                    return (
+                        True,
+                        DrawingRecordOut(**d_res.data[0]),
+                        pages,
+                        [OcrBlockOut(**row) for row in b_res.data],
+                    )
+            except Exception:
+                pass
+
+        store = self._read_local_store()
+        for item in store.get("drawings", []):
+            if item["drawing"]["id"] == drawing_id:
+                return (
+                    False,
+                    DrawingRecordOut(**item["drawing"]),
+                    [DrawingPageOut(**p) for p in item.get("pages", [])],
+                    [OcrBlockOut(**b) for b in item.get("blocks", [])],
+                )
+        return None
+
+    def confirm_process(
+        self, drawing_id: str, confirmed_process: ProcessType
+    ) -> tuple[bool, DrawingRecordOut] | None:
+        if self.client is not None:
+            try:
+                res = (
+                    self.client.table("m17_drawings")
+                    .update({"confirmed_process": confirmed_process})
+                    .eq("id", drawing_id)
+                    .execute()
+                )
+                if res.data:
+                    return True, DrawingRecordOut(**res.data[0])
+            except Exception:
+                pass
+
+        with _LOCAL_STORE_LOCK:
+            store = self._read_local_store()
+            for item in store.get("drawings", []):
+                if item["drawing"]["id"] == drawing_id:
+                    item["drawing"]["confirmed_process"] = confirmed_process
+                    item["drawing"]["updated_at"] = datetime.now(timezone.utc).isoformat()
+                    self._write_local_store(store)
+                    return False, DrawingRecordOut(**item["drawing"])
+        return None
+
+    def verify_drawing_in_supabase(self, drawing_id: str) -> dict[str, Any]:
+        """Re-query Supabase tables directly to verify persisted row counts and timestamps."""
+        if self.client is None:
+            return {
+                "verified": False,
+                "supabase_url": "",
+                "drawing_id": drawing_id,
+                "table_counts": {},
+                "drawing_status": None,
+                "created_at": None,
+                "message": "Supabase client is not configured in .env.",
+            }
+        try:
+            d_res = (
+                self.client.table("m17_drawings")
+                .select("id, status, created_at")
+                .eq("id", drawing_id)
+                .limit(1)
+                .execute()
+            )
+            if not d_res.data:
+                return {
+                    "verified": False,
+                    "supabase_url": self.settings.supabase_url,
+                    "drawing_id": drawing_id,
+                    "table_counts": {"m17_drawings": 0, "m17_drawing_pages": 0, "m17_ocr_blocks": 0},
+                    "drawing_status": None,
+                    "created_at": None,
+                    "message": f"Drawing {drawing_id} was not found in Supabase.",
+                }
+            p_res = (
+                self.client.table("m17_drawing_pages")
+                .select("id", count="exact")
+                .eq("drawing_id", drawing_id)
+                .execute()
+            )
+            b_res = (
+                self.client.table("m17_ocr_blocks")
+                .select("id", count="exact")
+                .eq("drawing_id", drawing_id)
+                .execute()
+            )
+            page_count = p_res.count if p_res.count is not None else len(p_res.data)
+            block_count = b_res.count if b_res.count is not None else len(b_res.data)
+            row = d_res.data[0]
+            return {
+                "verified": True,
+                "supabase_url": self.settings.supabase_url,
+                "drawing_id": drawing_id,
+                "table_counts": {
+                    "m17_drawings": len(d_res.data),
+                    "m17_drawing_pages": page_count,
+                    "m17_ocr_blocks": block_count,
+                },
+                "drawing_status": row.get("status"),
+                "created_at": row.get("created_at"),
+                "message": (
+                    f"Live query confirmed 1 drawing, {page_count} page(s), and "
+                    f"{block_count} OCR block(s) in Supabase."
+                ),
+            }
+        except Exception as exc:
+            return {
+                "verified": False,
+                "supabase_url": self.settings.supabase_url,
+                "drawing_id": drawing_id,
+                "table_counts": {},
+                "drawing_status": None,
+                "created_at": None,
+                "message": f"Verification query failed: {exc}",
+            }
