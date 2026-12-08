@@ -67,6 +67,9 @@ class ProcessPrediction(BaseModel):
     predicted_process: ProcessType = "unknown"
     confidence: float = 0.0
     signals: list[str] = Field(default_factory=list)
+    process_scores: dict[str, float] = Field(default_factory=dict)
+    rule_evidence: dict[str, list[str]] = Field(default_factory=dict)
+    confirmation_prompt: str = ""
 
 
 class DrawingRecordOut(BaseModel):
@@ -81,6 +84,7 @@ class DrawingRecordOut(BaseModel):
     process_confidence: float = 0.0
     process_signals: list[str] = Field(default_factory=list)
     confirmed_process: ProcessType | None = None
+    process_override_reason: str | None = None
     status: DrawingStatus = "ocr_completed"
     raw_ocr_text: str = ""
     ocr_block_count: int = 0
@@ -88,6 +92,8 @@ class DrawingRecordOut(BaseModel):
     processing_ms: int | None = None
     error_message: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    dfm_summary: dict[str, Any] = Field(default_factory=dict)
+    last_dfm_run_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -123,6 +129,65 @@ class SupabaseVerifyResponse(BaseModel):
 
 class ConfirmProcessRequest(BaseModel):
     confirmed_process: ProcessType
+    override_reason: str | None = None
+
+
+class DfmRuleOut(BaseModel):
+    id: str | None = None
+    tenant_id: str = "default"
+    process_type: str
+    rule_code: str
+    title: str
+    severity: Literal["critical", "warning", "review"] = "warning"
+    formula_description: str = ""
+    thresholds: dict[str, Any] = Field(default_factory=dict)
+    is_active: bool = True
+
+
+class DfmFindingOut(BaseModel):
+    id: str | None = None
+    drawing_id: str
+    rule_id: str | None = None
+    page_number: int = 1
+    rule_code: str
+    title: str | None = None
+    severity: Literal["critical", "warning", "review"] = "warning"
+    measured_value: float | None = None
+    threshold_limit: float | None = None
+    unit: str | None = None
+    bbox: dict[str, Any] = Field(default_factory=dict)
+    ai_advice: str = ""
+    status: Literal["open", "resolved", "ignored"] = "open"
+    created_at: datetime | None = None
+
+
+class DfmCheckEvaluation(BaseModel):
+    rule_code: str
+    title: str
+    formula: str
+    status: Literal["passed", "flagged"]
+    details: str
+
+
+class RunDfmRequest(BaseModel):
+    process_type: ProcessType | None = None
+    override_reason: str | None = None
+
+
+class RunDfmResponse(BaseModel):
+    saved_to_supabase: bool
+    persistence_note: str = ""
+    drawing_id: str
+    active_process: ProcessType
+    agent_name: str
+    geometry_summary: list[dict[str, Any]] = Field(default_factory=list)
+    evaluations: list[DfmCheckEvaluation] = Field(default_factory=list)
+    findings: list[DfmFindingOut] = Field(default_factory=list)
+    severity_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class UpdateFindingStatusRequest(BaseModel):
+    status: Literal["open", "resolved", "ignored"]
 
 
 class HealthResponse(BaseModel):

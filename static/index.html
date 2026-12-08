@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>M17 — AI Drawing Checker | OCR &amp; Supabase Studio</title>
+  <title>M17 — Manufacturing Domain Agents &amp; AI Drawing Checker</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -13,13 +13,12 @@
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
           <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
           <polyline points="14 2 14 8 20 8"/>
-          <line x1="8" y1="13" x2="16" y2="13"/>
-          <line x1="8" y1="17" x2="13" y2="17"/>
+          <path d="M9 15l2 2 4-4"/>
         </svg>
       </div>
       <div>
         <div class="brand-kicker">UI BRIDGE SOLUTIONS &bull; MODULE M17</div>
-        <h1>Manufacturing Domain Agents — OCR &amp; Supabase Studio</h1>
+        <h1>Manufacturing Domain Agents &amp; AI Drawing Checker</h1>
       </div>
     </div>
     <div class="status-pills">
@@ -32,7 +31,7 @@
     <div class="pipeline-step" id="stepUpload">
       <span class="step-num">01</span>
       <div>
-        <div class="step-title">Blueprint Upload</div>
+        <div class="step-title">Upload Drawing</div>
         <div class="step-sub">PDF / PNG / JPG</div>
       </div>
     </div>
@@ -40,24 +39,32 @@
     <div class="pipeline-step" id="stepPrep">
       <span class="step-num">02</span>
       <div>
-        <div class="step-title">Vision Prep</div>
-        <div class="step-sub">300 DPI &amp; Deskew</div>
+        <div class="step-title">Vision &amp; OCR</div>
+        <div class="step-sub">300 DPI + EasyOCR</div>
       </div>
     </div>
     <div class="pipeline-arrow">&rarr;</div>
-    <div class="pipeline-step" id="stepOcr">
+    <div class="pipeline-step" id="stepRoute">
       <span class="step-num">03</span>
       <div>
-        <div class="step-title">OCR Text Scan</div>
-        <div class="step-sub">EasyOCR + Classifier</div>
+        <div class="step-title">Process Router</div>
+        <div class="step-sub">CNC / Sheet / Cast</div>
+      </div>
+    </div>
+    <div class="pipeline-arrow">&rarr;</div>
+    <div class="pipeline-step" id="stepDfm">
+      <span class="step-num">04</span>
+      <div>
+        <div class="step-title">Domain Agent</div>
+        <div class="step-sub">Shapely DFM Math</div>
       </div>
     </div>
     <div class="pipeline-arrow">&rarr;</div>
     <div class="pipeline-step" id="stepDb">
-      <span class="step-num">04</span>
+      <span class="step-num">05</span>
       <div>
-        <div class="step-title">Saved to Supabase</div>
-        <div class="step-sub">3 PostgreSQL Tables</div>
+        <div class="step-title">Redlines &amp; Supabase</div>
+        <div class="step-sub">Findings + PDF/CSV</div>
       </div>
     </div>
   </section>
@@ -69,14 +76,14 @@
       <div class="kpi-sub" id="kpiConfidence">Avg confidence: -</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Predicted Process</div>
+      <div class="kpi-label">Active Domain Agent</div>
       <div class="kpi-value kpi-accent" id="kpiProcess">-</div>
       <div class="kpi-sub" id="kpiProcessConf">-</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Vision Prep</div>
-      <div class="kpi-value" id="kpiResolution">-</div>
-      <div class="kpi-sub" id="kpiPrepMeta">-</div>
+      <div class="kpi-label">DFM Findings</div>
+      <div class="kpi-value" id="kpiFindings">-</div>
+      <div class="kpi-sub" id="kpiFindingsSub">Run M17 agent to inspect</div>
     </div>
     <div class="kpi-card kpi-supabase">
       <div class="kpi-label">Supabase Persistence</div>
@@ -95,7 +102,7 @@
         <div id="dropZone" class="dropzone">
           <input id="fileInput" type="file" accept=".pdf,.png,.jpg,.jpeg,.bmp,.tif,.tiff" hidden />
           <div class="drop-icon">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
               <polyline points="17 8 12 3 7 8"/>
               <line x1="12" y1="3" x2="12" y2="15"/>
@@ -105,7 +112,14 @@
           <p class="drop-hint">PDF (vector or scanned), PNG, JPG, TIFF</p>
           <div class="drop-actions">
             <button id="browseBtn" type="button" class="btn btn-primary">Choose Blueprint File</button>
-            <button id="sampleBtn" type="button" class="btn btn-secondary">Scan Sample CNC Blueprint</button>
+            <div class="sample-row">
+              <select id="sampleProcessSelect" class="select" title="Sample Blueprint Type">
+                <option value="cnc_machining">Sample: CNC Bracket</option>
+                <option value="sheet_metal">Sample: Sheet Metal</option>
+                <option value="casting_forging">Sample: Cast Housing</option>
+              </select>
+              <button id="sampleBtn" type="button" class="btn btn-secondary">Scan Sample</button>
+            </div>
           </div>
         </div>
         <div class="form-row">
@@ -136,7 +150,7 @@
     <section class="viewer-panel card">
       <div class="card-head viewer-head">
         <div>
-          <h2 id="drawingTitle">2. Blueprint Canvas &amp; OCR Coordinates</h2>
+          <h2 id="drawingTitle">2. Blueprint Canvas, OCR &amp; DFM Redlines</h2>
           <p id="drawingMeta" class="muted">Upload a drawing or select a saved scan from Supabase.</p>
         </div>
         <div class="canvas-controls">
@@ -148,17 +162,22 @@
             <button id="zoomFitBtn" type="button" class="btn-icon" title="Fit to Canvas">Fit</button>
           </div>
           <label class="toggle">
-            <input id="toggleBoxes" type="checkbox" checked />
+            <input id="toggleRedlines" type="checkbox" checked />
+            <span>Redlines</span>
+          </label>
+          <label class="toggle">
+            <input id="toggleBoxes" type="checkbox" />
             <span>OCR Boxes</span>
           </label>
         </div>
       </div>
 
       <div class="legend-bar">
-        <span class="legend-item"><i class="dot dot-dim"></i>Dimension / Tolerance / Thread</span>
-        <span class="legend-item"><i class="dot dot-mat"></i>Material / Finish</span>
-        <span class="legend-item"><i class="dot dot-title"></i>Title Block / GD&amp;T</span>
-        <span class="legend-item"><i class="dot dot-gen"></i>Notes / General</span>
+        <span class="legend-item"><i class="dot dot-crit"></i>Critical DFM</span>
+        <span class="legend-item"><i class="dot dot-warn"></i>Warning DFM</span>
+        <span class="legend-item"><i class="dot dot-rev"></i>Review DFM</span>
+        <span class="legend-item"><i class="dot dot-mat"></i>OCR Material/Title</span>
+        <span class="legend-item"><i class="dot dot-gen"></i>OCR Text</span>
       </div>
 
       <div class="canvas-stage" id="canvasStage">
@@ -171,24 +190,34 @@
         </div>
       </div>
 
-      <div id="processBar" class="process-bar hidden">
-        <div class="process-info">
+      <div id="processBar" class="router-card hidden">
+        <div class="router-head">
           <div>
-            <span class="label">M17 Process Prediction:</span>
-            <strong id="predictedProcess">-</strong>
-            <span id="processConfidence" class="muted"></span>
+            <div class="router-kicker">M17 PROCESS ROUTER &bull; CONFIRMATION GATE</div>
+            <div id="routerPrompt" class="router-prompt">Detected: -</div>
           </div>
-          <div id="processSignals" class="signals-list"></div>
+          <span id="routerStatusPill" class="pill pill-warn">Awaiting Confirmation</span>
         </div>
+
+        <div id="routerOptions" class="router-options"></div>
+
         <div class="process-confirm">
-          <label for="confirmProcessSelect">Confirm:</label>
-          <select id="confirmProcessSelect" class="select">
-            <option value="cnc_machining">CNC Machining</option>
-            <option value="sheet_metal">Sheet Metal</option>
-            <option value="casting_forging">Casting / Forging</option>
-            <option value="unknown">Unknown</option>
+          <select id="confirmProcessSelect" class="select hidden" title="Selected Manufacturing Agent">
+            <option value="cnc_machining">CNC Machining Agent</option>
+            <option value="sheet_metal">Sheet Metal Agent</option>
+            <option value="casting_forging">Casting &amp; Forging Agent</option>
           </select>
-          <button id="confirmProcessBtn" type="button" class="btn btn-primary btn-sm">Update in Supabase</button>
+          <select id="overrideReasonSelect" class="select hidden" title="Reason if changing prediction">
+            <option value="">Select override reason...</option>
+            <option value="AI prediction is incorrect">AI prediction is incorrect</option>
+            <option value="Hybrid / multi-step part">Hybrid / multi-step part</option>
+            <option value="Manual engineering routing">Manual engineering routing</option>
+          </select>
+          <button id="runDfmBtn" type="button" class="btn btn-primary btn-sm">Confirm &amp; Run Agent</button>
+          <div class="export-group">
+            <button id="exportPdfBtn" type="button" class="btn btn-secondary btn-sm" title="Download Annotated PDF Report">PDF Report</button>
+            <button id="exportCsvBtn" type="button" class="btn btn-secondary btn-sm" title="Download Excel CSV Report">CSV</button>
+          </div>
         </div>
       </div>
     </section>
@@ -196,21 +225,36 @@
     <section class="results-panel card">
       <div class="card-head">
         <div>
-          <h2>3. Extracted Data &amp; Supabase Output</h2>
-          <p class="muted">Inspect categorized engineering text and exact database rows</p>
+          <h2>3. DFM Findings &amp; Supabase Output</h2>
+          <p class="muted">Shop-floor manufacturability checks, fix advice &amp; database rows</p>
         </div>
         <span id="blockCountBadge" class="pill pill-blue">0 blocks</span>
       </div>
 
       <div class="tabs">
-        <button class="tab active" data-tab="supabase">Supabase Output</button>
-        <button class="tab" data-tab="summary">Extracted Summary</button>
+        <button class="tab active" data-tab="dfm">DFM Findings</button>
+        <button class="tab" data-tab="supabase">Supabase Output</button>
+        <button class="tab" data-tab="summary">OCR Summary</button>
         <button class="tab" data-tab="blocks">OCR Blocks</button>
+        <button class="tab" data-tab="rules">DFM Rules</button>
         <button class="tab" data-tab="raw">Raw Text</button>
       </div>
 
-      <!-- TAB 1: SUPABASE OUTPUT INSPECTOR -->
-      <div id="tabSupabase" class="tab-content active">
+      <!-- TAB 1: DFM FINDINGS -->
+      <div id="tabDfm" class="tab-content active">
+        <div id="dfmEmpty" class="empty-state">
+          Click <strong>Confirm &amp; Run M17 Agent</strong> below the blueprint to execute CNC, Sheet Metal, or Casting manufacturability checks.
+        </div>
+        <div id="dfmResultsWrap" class="dfm-wrap hidden">
+          <div id="dfmSeverityStrip" class="severity-strip"></div>
+          <div id="dfmGeometryCard" class="geo-card"></div>
+          <div id="dfmEvalList" class="eval-list"></div>
+          <div id="dfmFindingsList" class="findings-list"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: SUPABASE OUTPUT INSPECTOR -->
+      <div id="tabSupabase" class="tab-content">
         <div id="supabaseEmpty" class="empty-state">Scan or select a drawing to inspect the exact rows saved in Supabase.</div>
         <div id="supabaseInspector" class="supabase-inspector hidden">
           <div class="sb-header-card">
@@ -277,14 +321,14 @@
         </div>
       </div>
 
-      <!-- TAB 2: EXTRACTED SUMMARY -->
+      <!-- TAB 3: EXTRACTED SUMMARY -->
       <div id="tabSummary" class="tab-content">
         <div id="summaryGrid" class="summary-grid">
           <div class="empty-state">No extracted summary yet.</div>
         </div>
       </div>
 
-      <!-- TAB 3: OCR BLOCKS -->
+      <!-- TAB 4: OCR BLOCKS -->
       <div id="tabBlocks" class="tab-content">
         <div class="filter-bar">
           <input id="blockSearchInput" type="search" class="search-input" placeholder="Search scanned text (e.g. AL 6061, M8, Ra)..." />
@@ -308,7 +352,27 @@
         </div>
       </div>
 
-      <!-- TAB 4: RAW TEXT -->
+      <!-- TAB 5: DFM RULES FROM SUPABASE -->
+      <div id="tabRules" class="tab-content">
+        <p class="muted" style="margin-bottom: 8px;">Loaded dynamically from <code>public.m17_dfm_rules</code></p>
+        <div class="table-wrap">
+          <table class="ocr-table">
+            <thead>
+              <tr>
+                <th>Code</th>
+                <th>Agent</th>
+                <th>Severity</th>
+                <th>Baseline Formula</th>
+              </tr>
+            </thead>
+            <tbody id="rulesTbody">
+              <tr><td colspan="4" class="empty-state">Loading DFM rules...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 6: RAW TEXT -->
       <div id="tabRaw" class="tab-content">
         <div class="sb-section-head" style="margin-bottom: 8px;">
           <span class="muted">Stored in <code>m17_drawings.raw_ocr_text</code></span>

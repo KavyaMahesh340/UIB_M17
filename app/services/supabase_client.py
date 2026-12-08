@@ -9,6 +9,8 @@ from supabase import Client, create_client
 
 from app.config import get_settings
 from app.models.schemas import (
+    DfmFindingOut,
+    DfmRuleOut,
     DrawingPageOut,
     DrawingRecordOut,
     OcrBlockCreate,
@@ -342,13 +344,20 @@ class SupabaseService:
         return None
 
     def confirm_process(
-        self, drawing_id: str, confirmed_process: ProcessType
+        self,
+        drawing_id: str,
+        confirmed_process: ProcessType,
+        override_reason: str | None = None,
     ) -> tuple[bool, DrawingRecordOut] | None:
+        update_payload: dict[str, Any] = {"confirmed_process": confirmed_process}
+        if override_reason is not None:
+            update_payload["process_override_reason"] = override_reason
+
         if self.client is not None:
             try:
                 res = (
                     self.client.table("m17_drawings")
-                    .update({"confirmed_process": confirmed_process})
+                    .update(update_payload)
                     .eq("id", drawing_id)
                     .execute()
                 )
@@ -362,6 +371,8 @@ class SupabaseService:
             for item in store.get("drawings", []):
                 if item["drawing"]["id"] == drawing_id:
                     item["drawing"]["confirmed_process"] = confirmed_process
+                    if override_reason is not None:
+                        item["drawing"]["process_override_reason"] = override_reason
                     item["drawing"]["updated_at"] = datetime.now(timezone.utc).isoformat()
                     self._write_local_store(store)
                     return False, DrawingRecordOut(**item["drawing"])
@@ -409,8 +420,15 @@ class SupabaseService:
                 .eq("drawing_id", drawing_id)
                 .execute()
             )
+            f_res = (
+                self.client.table("m17_dfm_findings")
+                .select("id", count="exact")
+                .eq("drawing_id", drawing_id)
+                .execute()
+            )
             page_count = p_res.count if p_res.count is not None else len(p_res.data)
             block_count = b_res.count if b_res.count is not None else len(b_res.data)
+            finding_count = f_res.count if f_res.count is not None else len(f_res.data)
             row = d_res.data[0]
             return {
                 "verified": True,
@@ -420,12 +438,13 @@ class SupabaseService:
                     "m17_drawings": len(d_res.data),
                     "m17_drawing_pages": page_count,
                     "m17_ocr_blocks": block_count,
+                    "m17_dfm_findings": finding_count,
                 },
                 "drawing_status": row.get("status"),
                 "created_at": row.get("created_at"),
                 "message": (
-                    f"Live query confirmed 1 drawing, {page_count} page(s), and "
-                    f"{block_count} OCR block(s) in Supabase."
+                    f"Live query confirmed 1 drawing, {page_count} page(s), "
+                    f"{block_count} OCR block(s), and {finding_count} DFM finding(s) in Supabase."
                 ),
             }
         except Exception as exc:
@@ -438,3 +457,149 @@ class SupabaseService:
                 "created_at": None,
                 "message": f"Verification query failed: {exc}",
             }
+
+    def list_dfm_rules(self, tenant_id: str = "default") -> tuple[bool, list[DfmRuleOut]]:
+        if self.client is not None:
+            try:
+                res = (
+                    self.client.table("m17_dfm_rules")
+                    .select("*")
+                    .in_("tenant_id", ["default", tenant_id])
+                    .eq("is_active", True)
+                    .execute()
+                )
+                # Ensure tenant overrides come after 'default' so caller merges cleanly
+                rows = sorted(res.data, key=lambda r: 0 if r.get("tenant_id") == "default" else 1)
+                return True, [DfmRuleOut(**row) for row in rows]
+            except Exception:
+                pass
+        return False, []
+
+    def save_dfm_findings(
+        self,
+        *,
+        drawing_id: str,
+        active_process: ProcessType,
+        findings: list[DfmFindingOut],
+        dfm_summary: dict[str, Any],
+        override_reason: str | None = None,
+    ) -> tuple[bool, str, list[DfmFindingOut]]:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        if self.client is not None:
+            try:
+                # Replace prior findings for a clean re-run on this drawing
+                self.client.table("m17_dfm_findings").delete().eq("drawing_id", drawing_id).execute()
+
+                saved_findings: list[DfmFindingOut] = []
+                if findings:
+                    payload = [
+                        {
+                            "drawing_id": drawing_id,
+                            "rule_id": f.rule_id,
+                            "page_number": f.page_number,
+                            "rule_code": f.rule_code,
+                            "severity": f.severity,
+                            "measured_value": f.measured_value,
+                            "threshold_limit": f.threshold_limit,
+                            "bbox": f.bbox,
+                            "ai_advice": f.ai_advice,
+                            "status": f.status,
+                        }
+                        for f in findings
+                    ]
+                    res = self.client.table("m17_dfm_findings").insert(payload).execute()
+                    title_by_code = {f.rule_code: f.title for f in findings if f.title}
+                    unit_by_code = {f.rule_code: f.unit for f in findings if f.unit}
+                    for row in res.data:
+                        saved_findings.append(
+                            DfmFindingOut(
+                                **row,
+                                title=title_by_code.get(row["rule_code"]),
+                                unit=unit_by_code.get(row["rule_code"]),
+                            )
+                        )
+
+                update_data: dict[str, Any] = {
+                    "confirmed_process": active_process,
+                    "last_dfm_run_at": now_iso,
+                    "dfm_summary": dfm_summary,
+                }
+                if override_reason is not None:
+                    update_data["process_override_reason"] = override_reason
+                self.client.table("m17_drawings").update(update_data).eq("id", drawing_id).execute()
+
+                return (
+                    True,
+                    f"Saved {len(saved_findings)} M17 DFM finding(s) to Supabase (m17_dfm_findings).",
+                    saved_findings,
+                )
+            except Exception as exc:
+                note = f"Supabase DFM save failed ({exc}); stored in local fallback."
+        else:
+            note = "Supabase not configured; DFM findings saved in local fallback."
+
+        with _LOCAL_STORE_LOCK:
+            store = self._read_local_store()
+            fallback_findings = [
+                DfmFindingOut(
+                    **f.model_dump(exclude={"id", "created_at"}),
+                    id=f"{drawing_id}-f{i + 1}",
+                    created_at=datetime.fromisoformat(now_iso),
+                )
+                for i, f in enumerate(findings)
+            ]
+            for item in store.get("drawings", []):
+                if item["drawing"]["id"] == drawing_id:
+                    item["drawing"]["confirmed_process"] = active_process
+                    item["drawing"]["last_dfm_run_at"] = now_iso
+                    item["drawing"]["dfm_summary"] = dfm_summary
+                    item["findings"] = [f.model_dump(mode="json") for f in fallback_findings]
+                    self._write_local_store(store)
+                    break
+            return False, note, fallback_findings
+
+    def get_dfm_findings(self, drawing_id: str) -> tuple[bool, list[DfmFindingOut]]:
+        if self.client is not None:
+            try:
+                res = (
+                    self.client.table("m17_dfm_findings")
+                    .select("*")
+                    .eq("drawing_id", drawing_id)
+                    .order("created_at")
+                    .execute()
+                )
+                return True, [DfmFindingOut(**row) for row in res.data]
+            except Exception:
+                pass
+
+        store = self._read_local_store()
+        for item in store.get("drawings", []):
+            if item["drawing"]["id"] == drawing_id:
+                return False, [DfmFindingOut(**f) for f in item.get("findings", [])]
+        return False, []
+
+    def update_finding_status(
+        self, finding_id: str, status: str
+    ) -> tuple[bool, DfmFindingOut] | None:
+        if self.client is not None:
+            try:
+                res = (
+                    self.client.table("m17_dfm_findings")
+                    .update({"status": status})
+                    .eq("id", finding_id)
+                    .execute()
+                )
+                if res.data:
+                    return True, DfmFindingOut(**res.data[0])
+            except Exception:
+                pass
+
+        with _LOCAL_STORE_LOCK:
+            store = self._read_local_store()
+            for item in store.get("drawings", []):
+                for f in item.get("findings", []):
+                    if f.get("id") == finding_id:
+                        f["status"] = status
+                        self._write_local_store(store)
+                        return False, DfmFindingOut(**f)
+        return None

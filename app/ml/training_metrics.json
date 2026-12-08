@@ -1,0 +1,11 @@
+{
+  "total_samples": 95,
+  "classes": [
+    "casting_forging",
+    "cnc_machining",
+    "sheet_metal"
+  ],
+  "cv_5fold_accuracy_mean": 0.9895,
+  "cv_5fold_accuracy_min": 0.9474,
+  "model_path": "C:\\Users\\mahes\\Downloads\\m17model\\app\\ml\\process_classifier.joblib"
+}

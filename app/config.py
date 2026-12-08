@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     supabase_storage_bucket: str = "m17-drawings"
     upload_to_supabase_storage: bool = False
 
-    ocr_engine: str = "easyocr"
+    ocr_engine: str = "paddleocr"
     ocr_languages: str = "en"
     ocr_use_gpu: bool = False
     render_dpi: int = 300

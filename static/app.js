@@ -1,10 +1,12 @@
 const state = {
   currentScan: null,
+  currentDfm: null,
   currentPageNum: 1,
   activeCategory: "all",
   searchQuery: "",
   selectedBlockId: null,
-  zoomMode: "fit", // "fit" or numeric scale (0.5 .. 2.5)
+  selectedFindingId: null,
+  zoomMode: "fit",
 };
 
 const el = {
@@ -12,20 +14,22 @@ const el = {
   supabaseBadge: document.getElementById("supabaseBadge"),
   stepUpload: document.getElementById("stepUpload"),
   stepPrep: document.getElementById("stepPrep"),
-  stepOcr: document.getElementById("stepOcr"),
+  stepRoute: document.getElementById("stepRoute"),
+  stepDfm: document.getElementById("stepDfm"),
   stepDb: document.getElementById("stepDb"),
   kpiStrip: document.getElementById("kpiStrip"),
   kpiBlocks: document.getElementById("kpiBlocks"),
   kpiConfidence: document.getElementById("kpiConfidence"),
   kpiProcess: document.getElementById("kpiProcess"),
   kpiProcessConf: document.getElementById("kpiProcessConf"),
-  kpiResolution: document.getElementById("kpiResolution"),
-  kpiPrepMeta: document.getElementById("kpiPrepMeta"),
+  kpiFindings: document.getElementById("kpiFindings"),
+  kpiFindingsSub: document.getElementById("kpiFindingsSub"),
   kpiSupabaseStatus: document.getElementById("kpiSupabaseStatus"),
   kpiSupabaseCounts: document.getElementById("kpiSupabaseCounts"),
   dropZone: document.getElementById("dropZone"),
   fileInput: document.getElementById("fileInput"),
   browseBtn: document.getElementById("browseBtn"),
+  sampleProcessSelect: document.getElementById("sampleProcessSelect"),
   sampleBtn: document.getElementById("sampleBtn"),
   tenantInput: document.getElementById("tenantInput"),
   scanProgress: document.getElementById("scanProgress"),
@@ -41,18 +45,28 @@ const el = {
   zoomInBtn: document.getElementById("zoomInBtn"),
   zoomFitBtn: document.getElementById("zoomFitBtn"),
   zoomLabel: document.getElementById("zoomLabel"),
+  toggleRedlines: document.getElementById("toggleRedlines"),
   toggleBoxes: document.getElementById("toggleBoxes"),
   canvasEmpty: document.getElementById("canvasEmpty"),
   canvasWrapper: document.getElementById("canvasWrapper"),
   pageImage: document.getElementById("pageImage"),
   overlaySvg: document.getElementById("overlaySvg"),
   processBar: document.getElementById("processBar"),
-  predictedProcess: document.getElementById("predictedProcess"),
-  processConfidence: document.getElementById("processConfidence"),
-  processSignals: document.getElementById("processSignals"),
+  routerPrompt: document.getElementById("routerPrompt"),
+  routerStatusPill: document.getElementById("routerStatusPill"),
+  routerOptions: document.getElementById("routerOptions"),
   confirmProcessSelect: document.getElementById("confirmProcessSelect"),
-  confirmProcessBtn: document.getElementById("confirmProcessBtn"),
+  overrideReasonSelect: document.getElementById("overrideReasonSelect"),
+  runDfmBtn: document.getElementById("runDfmBtn"),
+  exportPdfBtn: document.getElementById("exportPdfBtn"),
+  exportCsvBtn: document.getElementById("exportCsvBtn"),
   blockCountBadge: document.getElementById("blockCountBadge"),
+  dfmEmpty: document.getElementById("dfmEmpty"),
+  dfmResultsWrap: document.getElementById("dfmResultsWrap"),
+  dfmSeverityStrip: document.getElementById("dfmSeverityStrip"),
+  dfmGeometryCard: document.getElementById("dfmGeometryCard"),
+  dfmEvalList: document.getElementById("dfmEvalList"),
+  dfmFindingsList: document.getElementById("dfmFindingsList"),
   supabaseEmpty: document.getElementById("supabaseEmpty"),
   supabaseInspector: document.getElementById("supabaseInspector"),
   sbSyncPill: document.getElementById("sbSyncPill"),
@@ -70,20 +84,44 @@ const el = {
   blockSearchInput: document.getElementById("blockSearchInput"),
   categoryChips: document.getElementById("categoryChips"),
   blocksTbody: document.getElementById("blocksTbody"),
+  rulesTbody: document.getElementById("rulesTbody"),
   rawTextBox: document.getElementById("rawTextBox"),
   copyRawTextBtn: document.getElementById("copyRawTextBtn"),
 };
 
 function setPipelineStage(stage) {
-  const steps = [el.stepUpload, el.stepPrep, el.stepOcr, el.stepDb];
+  const steps = [el.stepUpload, el.stepPrep, el.stepRoute, el.stepDfm, el.stepDb];
   steps.forEach((s) => s.classList.remove("active", "done"));
   if (stage === "scanning") {
     el.stepUpload.classList.add("done");
+    el.stepPrep.classList.add("active");
+  } else if (stage === "ocr_done") {
+    el.stepUpload.classList.add("done");
     el.stepPrep.classList.add("done");
-    el.stepOcr.classList.add("active");
-  } else if (stage === "done") {
+    el.stepRoute.classList.add("active");
+  } else if (stage === "dfm_running") {
+    el.stepUpload.classList.add("done");
+    el.stepPrep.classList.add("done");
+    el.stepRoute.classList.add("done");
+    el.stepDfm.classList.add("active");
+  } else if (stage === "dfm_done") {
     steps.forEach((s) => s.classList.add("done"));
   }
+}
+
+function activateTab(tabName) {
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === tabName));
+  const map = {
+    dfm: "tabDfm",
+    supabase: "tabSupabase",
+    summary: "tabSummary",
+    blocks: "tabBlocks",
+    rules: "tabRules",
+    raw: "tabRaw",
+  };
+  Object.entries(map).forEach(([k, id]) => {
+    document.getElementById(id).classList.toggle("active", k === tabName);
+  });
 }
 
 async function checkHealth() {
@@ -106,6 +144,32 @@ async function checkHealth() {
   } catch {
     el.healthBadge.textContent = "API Offline";
     el.healthBadge.className = "pill pill-warn";
+  }
+}
+
+async function loadDfmRules() {
+  try {
+    const tenant = encodeURIComponent(el.tenantInput.value.trim() || "default");
+    const res = await fetch(`/api/m17/rules?tenant_id=${tenant}`);
+    const data = await res.json();
+    const rules = data.rules || [];
+    if (!rules.length) {
+      el.rulesTbody.innerHTML = '<tr><td colspan="4" class="empty-state">No rules found.</td></tr>';
+      return;
+    }
+    el.rulesTbody.innerHTML = rules
+      .map(
+        (r) => `
+        <tr>
+          <td><code>${escapeHtml(r.rule_code)}</code></td>
+          <td>${escapeHtml(formatProcess(r.process_type))}</td>
+          <td><span class="pill ${severityPillClass(r.severity)}">${escapeHtml(r.severity)}</span></td>
+          <td><strong>${escapeHtml(r.title)}</strong><div class="muted">${escapeHtml(r.formula_description)}</div></td>
+        </tr>`
+      )
+      .join("");
+  } catch {
+    el.rulesTbody.innerHTML = '<tr><td colspan="4" class="empty-state">Failed to load rules.</td></tr>';
   }
 }
 
@@ -156,6 +220,7 @@ function setLoading(loading, message = "Running Vision Prep & EasyOCR...") {
   el.scanProgress.classList.toggle("hidden", !loading);
   el.browseBtn.disabled = loading;
   el.sampleBtn.disabled = loading;
+  el.runDfmBtn.disabled = loading;
 }
 
 async function uploadAndScan(file) {
@@ -169,6 +234,7 @@ async function uploadAndScan(file) {
     const res = await fetch("/api/m17/drawings/scan", { method: "POST", body: form });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Upload failed");
+    state.currentDfm = null;
     renderScanResult(data);
     await loadHistory();
   } catch (err) {
@@ -179,13 +245,18 @@ async function uploadAndScan(file) {
 }
 
 async function runSampleScan() {
+  const proc = el.sampleProcessSelect.value;
   setPipelineStage("scanning");
-  setLoading(true, "Generating CNC blueprint, scanning OCR & saving to Supabase...");
+  setLoading(true, `Generating ${formatProcess(proc)} sample, scanning OCR & saving...`);
   try {
     const tenant = encodeURIComponent(el.tenantInput.value.trim() || "default");
-    const res = await fetch(`/api/m17/drawings/scan-sample?tenant_id=${tenant}`, { method: "POST" });
+    const res = await fetch(
+      `/api/m17/drawings/scan-sample?tenant_id=${tenant}&process=${encodeURIComponent(proc)}`,
+      { method: "POST" }
+    );
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Sample scan failed");
+    state.currentDfm = null;
     renderScanResult(data);
     await loadHistory();
   } catch (err) {
@@ -196,18 +267,165 @@ async function runSampleScan() {
 }
 
 async function fetchDrawing(drawingId) {
-  setLoading(true, "Loading drawing & OCR blocks from Supabase...");
+  setLoading(true, "Loading drawing, OCR blocks & DFM findings from Supabase...");
   try {
-    const res = await fetch(`/api/m17/drawings/${drawingId}`);
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Failed to load drawing");
-    renderScanResult(data);
+    const [dwgRes, findRes] = await Promise.all([
+      fetch(`/api/m17/drawings/${drawingId}`),
+      fetch(`/api/m17/drawings/${drawingId}/findings`),
+    ]);
+    const dwgData = await dwgRes.json();
+    if (!dwgRes.ok) throw new Error(dwgData.detail || "Failed to load drawing");
+    const findData = findRes.ok ? await findRes.json() : { findings: [] };
+
+    const summary = dwgData.drawing.dfm_summary || {};
+    if (dwgData.drawing.last_dfm_run_at || (findData.findings || []).length > 0) {
+      state.currentDfm = {
+        saved_to_supabase: findData.from_supabase,
+        drawing_id: drawingId,
+        active_process: summary.active_process || dwgData.drawing.confirmed_process || dwgData.drawing.predicted_process,
+        agent_name: summary.agent_name || formatProcess(dwgData.drawing.confirmed_process || dwgData.drawing.predicted_process),
+        geometry_summary: summary.geometry_summary || [],
+        evaluations: summary.evaluations || [],
+        findings: findData.findings || [],
+        severity_counts: findData.severity_counts || summary.severity_counts || {},
+      };
+    } else {
+      state.currentDfm = null;
+    }
+
+    renderScanResult(dwgData);
     await loadHistory();
   } catch (err) {
     showBanner(false, err.message);
   } finally {
     setLoading(false);
   }
+}
+
+async function runDfmCheck() {
+  if (!state.currentScan) return;
+  const drawingId = state.currentScan.drawing.id;
+  const selectedProcess = el.confirmProcessSelect.value;
+  const overrideReason = el.overrideReasonSelect.value || null;
+
+  setPipelineStage("dfm_running");
+  setLoading(true, `Running ${formatProcess(selectedProcess)} Agent (Shapely Geometry + Rules)...`);
+
+  try {
+    const res = await fetch(`/api/m17/drawings/${drawingId}/run-dfm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        process_type: selectedProcess,
+        override_reason: overrideReason,
+      }),
+    });
+    const dfmData = await res.json();
+    if (!res.ok) throw new Error(dfmData.detail || "DFM agent failed");
+
+    state.currentDfm = dfmData;
+    state.currentScan.drawing.confirmed_process = dfmData.active_process;
+    state.currentScan.drawing.last_dfm_run_at = new Date().toISOString();
+
+    showBanner(dfmData.saved_to_supabase, dfmData.persistence_note);
+    renderProcessRouter(state.currentScan.drawing);
+    renderDfmResults();
+    renderSupabaseInspector(state.currentScan);
+    renderOverlayBoxes();
+    activateTab("dfm");
+    setPipelineStage("dfm_done");
+  } catch (err) {
+    showBanner(false, err.message);
+  } finally {
+    setLoading(false);
+  }
+}
+
+function renderProcessRouter(d) {
+  el.processBar.classList.remove("hidden");
+  const isConfirmed = Boolean(d.confirmed_process && state.currentDfm);
+  el.processBar.classList.toggle("confirmed", isConfirmed);
+
+  const predicted = d.predicted_process || "unknown";
+  const selected = d.confirmed_process || (predicted !== "unknown" ? predicted : "cnc_machining");
+  el.confirmProcessSelect.value = selected;
+
+  const predPct = Math.round((d.process_confidence || 0) * 100);
+  const meta = d.metadata || {};
+  const scores = meta.process_scores || {};
+  const evidence = meta.rule_evidence || {};
+
+  if (isConfirmed) {
+    el.routerStatusPill.textContent = "Confirmed & Routed";
+    el.routerStatusPill.className = "pill pill-ok";
+    el.routerPrompt.textContent = `Routed to ${formatProcess(d.confirmed_process)} Agent (Detected: ${formatProcess(predicted)} ${predPct}%)`;
+  } else if (predicted === "unknown") {
+    el.routerStatusPill.textContent = "Select Process";
+    el.routerStatusPill.className = "pill pill-warn";
+    el.routerPrompt.textContent = "Could not auto-identify process — select CNC, Sheet Metal, or Casting & Forging to run checks.";
+  } else {
+    el.routerStatusPill.textContent = "Awaiting Confirmation";
+    el.routerStatusPill.className = "pill pill-warn";
+    el.routerPrompt.textContent = `Detected ${formatProcess(predicted)} (${predPct}%) — confirm to run ${formatProcess(predicted)} checks, or choose another agent:`;
+  }
+
+  const routes = [
+    {
+      key: "cnc_machining",
+      title: "CNC Machining",
+      checks: "Checks: Pocket Corner R, Tap-Drill Depth, Tool Reach",
+    },
+    {
+      key: "sheet_metal",
+      title: "Sheet Metal",
+      checks: "Checks: Hole-to-Edge, Hole-to-Bend, Bend Relief",
+    },
+    {
+      key: "casting_forging",
+      title: "Casting & Forging",
+      checks: "Checks: Wall Draft Angle, Wall-Thickness Ratio",
+    },
+  ];
+
+  el.routerOptions.innerHTML = routes
+    .map((r) => {
+      const fallbackPct =
+        r.key === predicted ? predPct : Math.max(0, Math.round((100 - predPct) / 2));
+      const pct = scores[r.key] !== undefined ? Math.round(scores[r.key]) : fallbackPct;
+      const evList = evidence[r.key] || (r.key === predicted ? d.process_signals || [] : []);
+      const evSummary = evList.length ? evList.slice(0, 2).join(" • ") : "No direct keywords matched";
+      const isSelected = selected === r.key;
+      const recBadge = r.key === predicted ? '<span class="mini-tag">Detected</span>' : "";
+      return `
+        <div class="route-option ${isSelected ? "selected" : ""}" data-route="${r.key}">
+          <div class="route-option-top">
+            <span class="route-name">${escapeHtml(r.title)} ${recBadge}</span>
+            <span class="route-pct">${pct}%</span>
+          </div>
+          <div class="route-bar-bg"><div class="route-bar-fill" style="width:${Math.min(100, Math.max(2, pct))}%"></div></div>
+          <div class="route-checks">${escapeHtml(r.checks)}</div>
+          <div class="route-evidence">${escapeHtml(evSummary)}</div>
+        </div>`;
+    })
+    .join("");
+
+  const updateButtonAndReason = (routeKey) => {
+    el.confirmProcessSelect.value = routeKey;
+    const overridden = predicted !== "unknown" && routeKey !== predicted;
+    el.overrideReasonSelect.classList.toggle("hidden", !overridden);
+    el.runDfmBtn.textContent = `Confirm & Run ${formatProcess(routeKey)} Agent`;
+  };
+
+  updateButtonAndReason(selected);
+
+  el.routerOptions.querySelectorAll(".route-option").forEach((card) => {
+    card.addEventListener("click", () => {
+      const routeKey = card.dataset.route;
+      el.routerOptions.querySelectorAll(".route-option").forEach((c) => c.classList.remove("selected"));
+      card.classList.add("selected");
+      updateButtonAndReason(routeKey);
+    });
+  });
 }
 
 function showBanner(savedToSupabase, note) {
@@ -221,16 +439,16 @@ function renderScanResult(scan) {
   state.activeCategory = "all";
   state.searchQuery = "";
   state.selectedBlockId = null;
+  state.selectedFindingId = null;
   state.currentPageNum = scan.pages.length ? scan.pages[0].page_number : 1;
   el.blockSearchInput.value = "";
 
-  setPipelineStage("done");
+  setPipelineStage(state.currentDfm ? "dfm_done" : "ocr_done");
   showBanner(scan.saved_to_supabase, scan.persistence_note);
 
   const d = scan.drawing;
   const blocks = scan.blocks || [];
   const pages = scan.pages || [];
-  const firstPage = pages[0];
   const avgConf = blocks.length
     ? Math.round((blocks.reduce((a, b) => a + (b.confidence || 0), 0) / blocks.length) * 100)
     : 0;
@@ -241,14 +459,18 @@ function renderScanResult(scan) {
   el.kpiConfidence.textContent = `Avg OCR confidence: ${avgConf}%`;
   el.kpiProcess.textContent = formatProcess(d.confirmed_process || d.predicted_process);
   el.kpiProcessConf.textContent = d.confirmed_process
-    ? "Confirmed by reviewer"
+    ? "Confirmed routing"
     : `${Math.round((d.process_confidence || 0) * 100)}% keyword confidence`;
-  el.kpiResolution.textContent = firstPage ? `${firstPage.width_px} × ${firstPage.height_px}` : "-";
-  el.kpiPrepMeta.textContent = firstPage
-    ? `${firstPage.dpi} DPI • Skew ${firstPage.skew_angle_deg}° • ${firstPage.is_vector_pdf ? "Vector PDF" : "Raster OCR"}`
-    : "-";
+
+  const findingsCount = state.currentDfm ? (state.currentDfm.findings || []).length : null;
+  el.kpiFindings.textContent = findingsCount === null ? "Pending" : String(findingsCount);
+  el.kpiFindingsSub.textContent =
+    findingsCount === null
+      ? "Click Confirm & Run M17 Agent"
+      : `${state.currentDfm.severity_counts?.critical || 0} critical • ${state.currentDfm.severity_counts?.warning || 0} warn`;
+
   el.kpiSupabaseStatus.textContent = scan.saved_to_supabase ? "Synced" : "Fallback";
-  el.kpiSupabaseCounts.textContent = `1 drawing • ${pages.length} page • ${blocks.length} blocks (${d.processing_ms ?? 0} ms)`;
+  el.kpiSupabaseCounts.textContent = `1 dwg • ${pages.length}p • ${blocks.length} ocr • ${findingsCount ?? 0} dfm`;
 
   // Viewer metadata
   el.drawingTitle.textContent = d.filename;
@@ -264,17 +486,9 @@ function renderScanResult(scan) {
     el.pageSelect.classList.add("hidden");
   }
 
-  // Process bar
-  el.processBar.classList.remove("hidden");
-  el.predictedProcess.textContent = formatProcess(d.confirmed_process || d.predicted_process);
-  el.processConfidence.textContent = d.confirmed_process
-    ? "(Confirmed)"
-    : `(${Math.round((d.process_confidence || 0) * 100)}% confidence)`;
-  el.confirmProcessSelect.value = d.confirmed_process || d.predicted_process || "unknown";
-  el.processSignals.innerHTML = (d.process_signals || [])
-    .map((s) => `<span class="signal-tag">${escapeHtml(s)}</span>`)
-    .join("");
+  renderProcessRouter(d);
 
+  renderDfmResults();
   renderSupabaseInspector(scan);
   renderExtractedSummary(blocks);
   renderCategoryChips(scan.category_counts || {});
@@ -282,21 +496,127 @@ function renderScanResult(scan) {
   renderBlocksTable();
 }
 
+function renderDfmResults() {
+  const dfm = state.currentDfm;
+  if (!dfm) {
+    el.dfmEmpty.classList.remove("hidden");
+    el.dfmResultsWrap.classList.add("hidden");
+    return;
+  }
+
+  el.dfmEmpty.classList.add("hidden");
+  el.dfmResultsWrap.classList.remove("hidden");
+
+  const findings = dfm.findings || [];
+  const counts = dfm.severity_counts || {};
+  const crit = counts.critical || 0;
+  const warn = counts.warning || 0;
+  const rev = counts.review || 0;
+
+  el.kpiFindings.textContent = String(findings.length);
+  el.kpiFindingsSub.textContent = `${crit} critical • ${warn} warning • ${rev} review`;
+  if (state.currentScan) {
+    el.kpiSupabaseCounts.textContent = `1 dwg • ${state.currentScan.pages.length}p • ${state.currentScan.blocks.length} ocr • ${findings.length} dfm`;
+  }
+
+  el.dfmSeverityStrip.innerHTML = `
+    <div class="sev-box sev-critical"><strong>${crit}</strong><span>Critical</span></div>
+    <div class="sev-box sev-warning"><strong>${warn}</strong><span>Warning</span></div>
+    <div class="sev-box sev-review"><strong>${rev}</strong><span>Review</span></div>
+  `;
+
+  const geo = (dfm.geometry_summary && dfm.geometry_summary[0]) || {};
+  el.dfmGeometryCard.innerHTML = `
+    <strong>${escapeHtml(dfm.agent_name)}</strong> &bull;
+    Part contours: <b>${geo.part_contours ?? 0}</b> &bull;
+    Holes: <b>${geo.holes_detected ?? 0}</b> &bull;
+    Pockets: <b>${geo.pockets_detected ?? 0}</b> &bull;
+    Bend lines: <b>${geo.bend_lines_detected ?? 0}</b> &bull;
+    Scale: <code>${geo.mm_per_px ?? "-"} mm/px</code> (${escapeHtml(geo.scale_source || "-")})
+  `;
+
+  el.dfmEvalList.innerHTML = (dfm.evaluations || [])
+    .map(
+      (ev) => `
+      <div class="eval-row">
+        <div>
+          <code>${escapeHtml(ev.rule_code)}</code> <strong>${escapeHtml(ev.title)}</strong>
+          <div class="muted">${escapeHtml(ev.details)}</div>
+        </div>
+        <span class="pill ${ev.status === "passed" ? "pill-ok" : "pill-danger"}">
+          ${ev.status === "passed" ? "PASS" : "FLAGGED"}
+        </span>
+      </div>`
+    )
+    .join("");
+
+  if (!findings.length) {
+    el.dfmFindingsList.innerHTML = '<div class="banner banner-ok">All M17 manufacturability checks passed with zero open findings.</div>';
+    return;
+  }
+
+  el.dfmFindingsList.innerHTML = findings
+    .map(
+      (f, idx) => `
+      <div class="finding-card sev-${f.severity} ${state.selectedFindingId === f.id ? "active" : ""}" data-finding-id="${f.id}">
+        <div class="finding-head">
+          <div class="finding-title">#${idx + 1} ${escapeHtml(f.rule_code)} — ${escapeHtml(f.title || f.rule_code)}</div>
+          <span class="pill ${severityPillClass(f.severity)}">${escapeHtml(f.severity.toUpperCase())}</span>
+        </div>
+        <div class="finding-metrics">
+          Measured: ${f.measured_value ?? "-"} ${escapeHtml(f.unit || "")} | Limit: ${f.threshold_limit ?? "-"} ${escapeHtml(f.unit || "")} | Page ${f.page_number}
+        </div>
+        <div class="finding-advice">${escapeHtml(f.ai_advice)}</div>
+        <div class="finding-actions">
+          <span class="muted">Status: <strong>${escapeHtml(f.status)}</strong></span>
+          <div>
+            <button class="btn-link resolve-btn" data-id="${f.id}" data-status="${f.status === "resolved" ? "open" : "resolved"}">
+              ${f.status === "resolved" ? "Reopen" : "Mark Resolved"}
+            </button>
+          </div>
+        </div>
+      </div>`
+    )
+    .join("");
+
+  el.dfmFindingsList.querySelectorAll(".finding-card").forEach((card) => {
+    card.addEventListener("click", (e) => {
+      if (e.target.classList.contains("resolve-btn")) return;
+      state.selectedFindingId = card.dataset.findingId;
+      renderDfmResults();
+      renderOverlayBoxes();
+    });
+  });
+
+  el.dfmFindingsList.querySelectorAll(".resolve-btn").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const fid = btn.dataset.id;
+      const nextStatus = btn.dataset.status;
+      const res = await fetch(`/api/m17/findings/${fid}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (res.ok) {
+        const updated = await res.json();
+        const target = state.currentDfm.findings.find((item) => item.id === fid);
+        if (target) target.status = updated.status;
+        renderDfmResults();
+      }
+    });
+  });
+}
+
 function renderSupabaseInspector(scan) {
   el.supabaseEmpty.classList.add("hidden");
   el.supabaseInspector.classList.remove("hidden");
 
-  const receipt = scan.supabase_receipt || {
-    target_url: "-",
-    tables_written: {
-      m17_drawings: 1,
-      m17_drawing_pages: (scan.pages || []).length,
-      m17_ocr_blocks: (scan.blocks || []).length,
-    },
-  };
+  const receipt = scan.supabase_receipt || { target_url: "-", tables_written: {} };
   const d = scan.drawing;
   const pages = scan.pages || [];
   const blocks = scan.blocks || [];
+  const findingsCount = state.currentDfm ? (state.currentDfm.findings || []).length : 0;
 
   el.sbSyncPill.textContent = scan.saved_to_supabase ? "Live Supabase Postgres" : "Local Fallback Mode";
   el.sbSyncPill.className = `pill ${scan.saved_to_supabase ? "pill-ok" : "pill-warn"}`;
@@ -308,6 +628,7 @@ function renderSupabaseInspector(scan) {
     ["m17_drawings", counts.m17_drawings ?? 1],
     ["m17_drawing_pages", counts.m17_drawing_pages ?? pages.length],
     ["m17_ocr_blocks", counts.m17_ocr_blocks ?? blocks.length],
+    ["m17_dfm_findings", findingsCount],
   ]
     .map(
       ([tbl, n]) => `
@@ -324,7 +645,7 @@ function renderSupabaseInspector(scan) {
     ["filename", d.filename],
     ["status", d.status],
     ["predicted_process", `${d.predicted_process} (${Math.round((d.process_confidence || 0) * 100)}%)`],
-    ["confirmed_process", d.confirmed_process || "null (pending review)"],
+    ["confirmed_process", d.confirmed_process || "null (pending)"],
     ["ocr_engine", d.ocr_engine],
     ["processing_ms", `${d.processing_ms ?? 0} ms`],
   ];
@@ -373,7 +694,8 @@ function renderSupabaseInspector(scan) {
     {
       m17_drawings: d,
       m17_drawing_pages: pages,
-      m17_ocr_blocks_sample: blocks.slice(0, 10),
+      m17_ocr_blocks_sample: blocks.slice(0, 8),
+      m17_dfm_findings: state.currentDfm?.findings || [],
     },
     null,
     2
@@ -473,31 +795,67 @@ function selectBlockById(blockId) {
   state.selectedBlockId = blockId;
   renderOverlayBoxes();
   renderBlocksTable();
-  if (state.currentScan) {
-    renderSupabaseInspector(state.currentScan);
-  }
+  if (state.currentScan) renderSupabaseInspector(state.currentScan);
 }
 
 function renderOverlayBoxes() {
-  if (!el.toggleBoxes.checked) {
-    el.overlaySvg.innerHTML = "";
-    return;
+  const layers = [];
+
+  if (el.toggleBoxes.checked) {
+    const blocks = getFilteredPageBlocks();
+    layers.push(
+      blocks
+        .map((b) => {
+          const isActive = state.selectedBlockId === b.id ? "active" : "";
+          return `<rect class="ocr-rect cat-${b.category} ${isActive}"
+            data-block-id="${b.id}"
+            x="${b.bbox_x}" y="${b.bbox_y}" width="${b.bbox_w}" height="${b.bbox_h}">
+            <title>${escapeHtml(b.text)} (${Math.round((b.confidence || 0) * 100)}%)</title>
+          </rect>`;
+        })
+        .join("")
+    );
   }
 
-  const blocks = getFilteredPageBlocks();
-  el.overlaySvg.innerHTML = blocks
-    .map((b) => {
-      const isActive = state.selectedBlockId === b.id ? "active" : "";
-      return `<rect class="ocr-rect cat-${b.category} ${isActive}"
-        data-block-id="${b.id}"
-        x="${b.bbox_x}" y="${b.bbox_y}" width="${b.bbox_w}" height="${b.bbox_h}">
-        <title>${escapeHtml(b.text)} (${Math.round((b.confidence || 0) * 100)}%)</title>
-      </rect>`;
-    })
-    .join("");
+  if (el.toggleRedlines.checked && state.currentDfm) {
+    const pageFindings = (state.currentDfm.findings || []).filter(
+      (f) => f.page_number === state.currentPageNum
+    );
+    layers.push(
+      pageFindings
+        .map((f, idx) => {
+          const bb = f.bbox || {};
+          const x = Number(bb.x || 0);
+          const y = Number(bb.y || 0);
+          const w = Number(bb.w || 60);
+          const h = Number(bb.h || 40);
+          const isActive = state.selectedFindingId === f.id ? "active" : "";
+          const tagY = Math.max(2, y - 28);
+          return `
+            <g class="redline-group" data-finding-id="${f.id}">
+              <rect class="redline-rect sev-${f.severity} ${isActive}" x="${x}" y="${y}" width="${w}" height="${h}">
+                <title>#${idx + 1} ${escapeHtml(f.rule_code)}: ${escapeHtml(f.ai_advice)}</title>
+              </rect>
+              <rect class="redline-tag-bg sev-${f.severity}" x="${x}" y="${tagY}" width="128" height="26" rx="4" />
+              <text class="redline-tag-text" x="${x + 8}" y="${tagY + 19}">#${idx + 1} ${escapeHtml(f.rule_code)}</text>
+            </g>`;
+        })
+        .join("")
+    );
+  }
+
+  el.overlaySvg.innerHTML = layers.join("");
 
   el.overlaySvg.querySelectorAll(".ocr-rect").forEach((rect) => {
     rect.addEventListener("click", () => selectBlockById(rect.dataset.blockId));
+  });
+  el.overlaySvg.querySelectorAll(".redline-group").forEach((grp) => {
+    grp.addEventListener("click", () => {
+      state.selectedFindingId = grp.dataset.findingId;
+      renderDfmResults();
+      renderOverlayBoxes();
+      activateTab("dfm");
+    });
   });
 }
 
@@ -524,6 +882,12 @@ function renderBlocksTable() {
   el.blocksTbody.querySelectorAll("tr[data-block-id]").forEach((row) => {
     row.addEventListener("click", () => selectBlockById(row.dataset.blockId));
   });
+}
+
+function severityPillClass(sev) {
+  if (sev === "critical") return "pill-danger";
+  if (sev === "warning") return "pill-warn";
+  return "pill-blue";
 }
 
 function formatProcess(value) {
@@ -578,9 +942,11 @@ el.dropZone.addEventListener("drop", (e) => {
 el.sampleBtn.addEventListener("click", runSampleScan);
 el.refreshHistoryBtn.addEventListener("click", () => loadHistory(false));
 el.toggleBoxes.addEventListener("change", renderOverlayBoxes);
+el.toggleRedlines.addEventListener("change", renderOverlayBoxes);
 el.pageSelect.addEventListener("change", (e) => {
   state.currentPageNum = Number(e.target.value);
   state.selectedBlockId = null;
+  state.selectedFindingId = null;
   renderCurrentPage();
   renderBlocksTable();
 });
@@ -606,25 +972,15 @@ el.blockSearchInput.addEventListener("input", (e) => {
   renderBlocksTable();
 });
 
-el.confirmProcessBtn.addEventListener("click", async () => {
+el.runDfmBtn.addEventListener("click", runDfmCheck);
+
+el.exportPdfBtn.addEventListener("click", () => {
   if (!state.currentScan) return;
-  const drawingId = state.currentScan.drawing.id;
-  const confirmed = el.confirmProcessSelect.value;
-  const res = await fetch(`/api/m17/drawings/${drawingId}/process`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ confirmed_process: confirmed }),
-  });
-  if (res.ok) {
-    const updated = await res.json();
-    state.currentScan.drawing = updated;
-    el.predictedProcess.textContent = formatProcess(updated.confirmed_process);
-    el.processConfidence.textContent = "(Confirmed)";
-    el.kpiProcess.textContent = formatProcess(updated.confirmed_process);
-    el.kpiProcessConf.textContent = "Confirmed by reviewer";
-    renderSupabaseInspector(state.currentScan);
-    await loadHistory(false);
-  }
+  window.open(`/api/m17/drawings/${state.currentScan.drawing.id}/report?format=pdf`, "_blank");
+});
+el.exportCsvBtn.addEventListener("click", () => {
+  if (!state.currentScan) return;
+  window.open(`/api/m17/drawings/${state.currentScan.drawing.id}/report?format=csv`, "_blank");
 });
 
 el.verifySupabaseBtn.addEventListener("click", async () => {
@@ -662,19 +1018,9 @@ el.copyRawTextBtn.addEventListener("click", async () => {
 });
 
 document.querySelectorAll(".tab").forEach((tab) => {
-  tab.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-    document.querySelectorAll(".tab-content").forEach((c) => c.classList.remove("active"));
-    tab.classList.add("active");
-    const map = {
-      supabase: "tabSupabase",
-      summary: "tabSummary",
-      blocks: "tabBlocks",
-      raw: "tabRaw",
-    };
-    document.getElementById(map[tab.dataset.tab]).classList.add("active");
-  });
+  tab.addEventListener("click", () => activateTab(tab.dataset.tab));
 });
 
 checkHealth();
+loadDfmRules();
 loadHistory(true);

@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from app.config import get_settings
 from app.models.schemas import HealthResponse
 from app.routers.m17 import router as m17_router
+from app.routers.m17_dfm import router as m17_dfm_router
 from app.services.supabase_client import SupabaseService
 
 
@@ -35,6 +36,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(m17_router)
+    app.include_router(m17_dfm_router)
     app.mount("/uploads", StaticFiles(directory=str(settings.upload_path)), name="uploads")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 

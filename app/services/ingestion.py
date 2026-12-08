@@ -69,19 +69,29 @@ def _rotate_image(image: np.ndarray, angle_deg: float) -> np.ndarray:
 
 def _enhance_for_ocr(bgr_image: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
     """
-    Deskew and enhance blueprint contrast for crisp OCR while returning:
-    - clean BGR preview image (for UI canvas & storage)
-    - enhanced grayscale image (for OCR engine)
-    - detected skew angle in degrees
+    Upscale low-resolution CAD raster images, deskew, and apply mild sharpening
+    so small dimension/note callouts are crisp for OCR and geometry detection.
     """
+    h, w = bgr_image.shape[:2]
+    max_dim = max(h, w)
+    if max_dim < 2200:
+        scale = min(3.0, 2400.0 / max(1, max_dim))
+        bgr_image = cv2.resize(
+            bgr_image,
+            (int(round(w * scale)), int(round(h * scale))),
+            interpolation=cv2.INTER_CUBIC,
+        )
+
     gray = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY)
     skew = _estimate_skew_angle(gray)
     deskewed_bgr = _rotate_image(bgr_image, skew)
     deskewed_gray = cv2.cvtColor(deskewed_bgr, cv2.COLOR_BGR2GRAY)
 
-    # Light CLAHE contrast boost helps faint CAD lines and scanned annotations
-    clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
-    enhanced_gray = clahe.apply(deskewed_gray)
+    # Mild unsharp mask + gentle CLAHE improves faint CAD labels without blowing out lines
+    blurred = cv2.GaussianBlur(deskewed_gray, (0, 0), sigmaX=1.0)
+    sharpened = cv2.addWeighted(deskewed_gray, 1.35, blurred, -0.35, 0)
+    clahe = cv2.createCLAHE(clipLimit=1.4, tileGridSize=(8, 8))
+    enhanced_gray = clahe.apply(sharpened)
     return deskewed_bgr, enhanced_gray, skew
 
 

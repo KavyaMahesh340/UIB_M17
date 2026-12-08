@@ -18,6 +18,7 @@ from app.models.schemas import (
     DrawingRecordOut,
     OcrBlockCreate,
     OcrBlockOut,
+    ProcessType,
     ScanDrawingResponse,
     SupabaseReceipt,
     SupabaseVerifyResponse,
@@ -31,47 +32,94 @@ from app.services.supabase_client import SupabaseService
 router = APIRouter(prefix="/api/m17", tags=["M17 OCR & Ingestion"])
 
 
-def _build_sample_blueprint_image(target_path: Path) -> None:
-    """Create a synthetic 2D CNC mechanical blueprint PNG for end-to-end verification."""
+def _build_sample_blueprint_image(
+    target_path: Path, process: ProcessType = "cnc_machining"
+) -> None:
+    """Create a synthetic 2D mechanical blueprint PNG for CNC, Sheet Metal, or Casting."""
     img = np.full((1100, 1600, 3), 255, dtype=np.uint8)
     black = (20, 20, 20)
     gray = (90, 90, 90)
+    font = cv2.FONT_HERSHEY_SIMPLEX
 
     # Outer border
     cv2.rectangle(img, (40, 40), (1560, 1060), black, 3)
 
-    # Part outline (machined mounting bracket with pocket & holes)
-    cv2.rectangle(img, (180, 180), (880, 680), black, 3)
-    cv2.rectangle(img, (280, 280), (680, 560), gray, 2)
-    cv2.circle(img, (230, 230), 22, black, 2)
-    cv2.circle(img, (830, 230), 22, black, 2)
-    cv2.circle(img, (230, 630), 22, black, 2)
-    cv2.circle(img, (830, 630), 22, black, 2)
+    if process == "sheet_metal":
+        # Sheet metal flat pattern with bend line & holes near edge/bend
+        cv2.rectangle(img, (160, 200), (880, 680), black, 3)
+        cv2.line(img, (520, 200), (520, 680), gray, 2)  # Interior bend line
+        # Hole too close to bend line (520) and hole close to outer edge (160)
+        cv2.circle(img, (490, 320), 22, black, 2)
+        cv2.circle(img, (192, 240), 20, black, 2)
+        cv2.circle(img, (740, 520), 24, black, 2)
 
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    # Dimensions & manufacturing callouts
-    cv2.putText(img, "140.0 +/-0.05 MM", (430, 145), font, 0.95, black, 2, cv2.LINE_AA)
-    cv2.putText(img, "4X DIA 12.5 H7", (140, 740), font, 0.9, black, 2, cv2.LINE_AA)
-    cv2.putText(img, "2X M8x1.25 TAP DEPTH 16", (140, 795), font, 0.9, black, 2, cv2.LINE_AA)
-    cv2.putText(img, "POCKET CORNER R2.0", (310, 430), font, 0.85, black, 2, cv2.LINE_AA)
-    cv2.putText(img, "SURFACE FINISH Ra 1.6", (960, 220), font, 0.85, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "220.0 MM", (450, 155), font, 0.95, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "3X DIA 12.0 THRU", (150, 745), font, 0.85, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "BEND LINE 90 DEG", (390, 440), font, 0.75, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "BEND RADIUS R3.0", (950, 220), font, 0.85, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "GENERAL NOTES:", (950, 320), font, 0.95, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "1. MATERIAL: CRCA SHEET", (950, 375), font, 0.8, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "2. SHEET THK: 3.0 MM", (950, 425), font, 0.8, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "3. FLAT PATTERN LAYOUT", (950, 475), font, 0.8, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "4. FINISH: ZINC PLATED", (950, 525), font, 0.8, black, 2, cv2.LINE_AA)
 
-    # General notes
-    cv2.putText(img, "GENERAL NOTES:", (960, 320), font, 0.95, black, 2, cv2.LINE_AA)
-    cv2.putText(img, "1. MATERIAL: AL 6061-T6", (960, 375), font, 0.8, black, 2, cv2.LINE_AA)
-    cv2.putText(img, "2. ALL DIMENSIONS IN MM", (960, 425), font, 0.8, black, 2, cv2.LINE_AA)
-    cv2.putText(img, "3. FINISH: CLEAR ANODIZED", (960, 475), font, 0.8, black, 2, cv2.LINE_AA)
-    cv2.putText(img, "4. BREAK ALL SHARP EDGES 0.5", (960, 525), font, 0.8, black, 2, cv2.LINE_AA)
+        part_no = "PART NO: M17-SM-108"
+        dwg_no = "DWG NO: SM-2026-108   REV: A"
+        proc_lbl = "PROCESS: SHEET METAL"
+    elif process == "casting_forging":
+        # Cast housing with wall transition & low draft callout
+        cv2.rectangle(img, (160, 180), (880, 680), black, 3)
+        cv2.rectangle(img, (230, 250), (620, 590), gray, 2)
+        cv2.circle(img, (750, 430), 55, black, 2)
+
+        cv2.putText(img, "180.0 MM", (440, 145), font, 0.95, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "WALL 4.0 MM", (170, 430), font, 0.8, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "BOSS WALL 12.0 MM", (610, 330), font, 0.8, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "DRAFT 0.5 DEG EXTERNAL", (160, 745), font, 0.85, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "DIE CASTING PARTING LINE", (160, 800), font, 0.85, black, 2, cv2.LINE_AA)
+
+        cv2.putText(img, "GENERAL NOTES:", (950, 320), font, 0.95, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "1. MATERIAL: AL A356", (950, 375), font, 0.8, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "2. ALL DIMENSIONS IN MM", (950, 425), font, 0.8, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "3. SHRINKAGE ALLOWANCE 1.2%", (950, 475), font, 0.8, black, 2, cv2.LINE_AA)
+
+        part_no = "PART NO: M17-CST-205"
+        dwg_no = "DWG NO: CST-2026-205  REV: C"
+        proc_lbl = "PROCESS: CASTING"
+    else:
+        # CNC machined mounting bracket with pocket, tap depth & sharp corner / small fillet trap
+        cv2.rectangle(img, (180, 180), (880, 680), black, 3)
+        cv2.rectangle(img, (280, 280), (680, 560), gray, 2)
+        cv2.circle(img, (230, 230), 22, black, 2)
+        cv2.circle(img, (830, 230), 22, black, 2)
+        cv2.circle(img, (230, 630), 22, black, 2)
+        cv2.circle(img, (830, 630), 22, black, 2)
+
+        cv2.putText(img, "140.0 +/-0.05 MM", (430, 145), font, 0.95, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "4X DIA 12.5 H7", (140, 740), font, 0.9, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "2X M8x1.25 TAP DEPTH 16", (140, 795), font, 0.9, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "POCKET CORNER R0.8", (310, 430), font, 0.85, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "SURFACE FINISH Ra 1.6", (960, 220), font, 0.85, black, 2, cv2.LINE_AA)
+
+        cv2.putText(img, "GENERAL NOTES:", (960, 320), font, 0.95, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "1. MATERIAL: AL 6061-T6", (960, 375), font, 0.8, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "2. ALL DIMENSIONS IN MM", (960, 425), font, 0.8, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "3. FINISH: CLEAR ANODIZED", (960, 475), font, 0.8, black, 2, cv2.LINE_AA)
+        cv2.putText(img, "4. BREAK ALL SHARP EDGES 0.5", (960, 525), font, 0.8, black, 2, cv2.LINE_AA)
+
+        part_no = "PART NO: M17-BRKT-004"
+        dwg_no = "DWG NO: DWG-2026-017   REV: B"
+        proc_lbl = "PROCESS: CNC MACHINING"
 
     # Title block
     cv2.rectangle(img, (950, 760), (1540, 1040), black, 2)
     cv2.line(img, (950, 830), (1540, 830), black, 2)
     cv2.line(img, (950, 900), (1540, 900), black, 2)
     cv2.line(img, (950, 970), (1540, 970), black, 2)
-    cv2.putText(img, "PART NO: M17-BRKT-004", (970, 808), font, 0.85, black, 2, cv2.LINE_AA)
-    cv2.putText(img, "DWG NO: DWG-2026-017   REV: B", (970, 878), font, 0.8, black, 2, cv2.LINE_AA)
+    cv2.putText(img, part_no, (970, 808), font, 0.85, black, 2, cv2.LINE_AA)
+    cv2.putText(img, dwg_no, (970, 878), font, 0.8, black, 2, cv2.LINE_AA)
     cv2.putText(img, "SCALE: 1:1   UNITS: MM", (970, 948), font, 0.8, black, 2, cv2.LINE_AA)
-    cv2.putText(img, "PROCESS: CNC MACHINING", (970, 1018), font, 0.8, black, 2, cv2.LINE_AA)
+    cv2.putText(img, proc_lbl, (970, 1018), font, 0.8, black, 2, cv2.LINE_AA)
 
     target_path.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(target_path), img)
@@ -158,7 +206,12 @@ def _process_and_save_drawing(
         raw_ocr_text=raw_ocr_text,
         prediction=prediction,
         processing_ms=elapsed_ms,
-        metadata={"render_dpi": settings.render_dpi},
+        metadata={
+            "render_dpi": settings.render_dpi,
+            "process_scores": prediction.process_scores,
+            "rule_evidence": prediction.rule_evidence,
+            "confirmation_prompt": prediction.confirmation_prompt,
+        },
     )
 
     counts = dict(Counter(b.category for b in saved_blocks))
@@ -220,19 +273,26 @@ async def scan_drawing_and_save(
 @router.post("/drawings/scan-sample", response_model=ScanDrawingResponse)
 async def scan_sample_drawing(
     tenant_id: Annotated[str | None, Query()] = None,
+    process: Annotated[ProcessType, Query()] = "cnc_machining",
 ) -> ScanDrawingResponse:
-    """Generate a synthetic CNC blueprint PNG, scan OCR text, and save to Supabase."""
+    """Generate a synthetic mechanical blueprint PNG (CNC, Sheet Metal, or Casting), scan OCR, and save to Supabase."""
     settings = get_settings()
     drawing_id = str(uuid.uuid4())
-    raw_file_path = settings.upload_path / drawing_id / "sample_cnc_bracket.png"
-    await run_in_threadpool(_build_sample_blueprint_image, raw_file_path)
+    sample_names = {
+        "cnc_machining": "sample_cnc_bracket.png",
+        "sheet_metal": "sample_sheet_metal_bracket.png",
+        "casting_forging": "sample_cast_housing.png",
+    }
+    filename = sample_names.get(process, "sample_cnc_bracket.png")
+    raw_file_path = settings.upload_path / drawing_id / filename
+    await run_in_threadpool(_build_sample_blueprint_image, raw_file_path, process)
     effective_tenant = (tenant_id or settings.default_tenant_id).strip() or "default"
 
     return await run_in_threadpool(
         _process_and_save_drawing,
         drawing_id=drawing_id,
         raw_file_path=raw_file_path,
-        filename="sample_cnc_bracket.png",
+        filename=filename,
         file_size_bytes=raw_file_path.stat().st_size,
         tenant_id=effective_tenant,
     )
@@ -294,7 +354,9 @@ async def confirm_drawing_process(
 ) -> DrawingRecordOut:
     """Confirm or override the predicted manufacturing process for M17 routing."""
     service = SupabaseService()
-    result = await run_in_threadpool(service.confirm_process, drawing_id, body.confirmed_process)
+    result = await run_in_threadpool(
+        service.confirm_process, drawing_id, body.confirmed_process, body.override_reason
+    )
     if result is None:
         raise HTTPException(status_code=404, detail=f"Drawing '{drawing_id}' not found.")
     _, updated_drawing = result
