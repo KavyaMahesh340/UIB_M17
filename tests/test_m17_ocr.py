@@ -43,7 +43,7 @@ def test_health_endpoint() -> None:
     assert res.status_code == 200
     body = res.json()
     assert body["status"] == "ok"
-    assert body["ocr_engine"] in ("paddleocr", "easyocr")
+    assert body["ocr_engine"] in ("tesseract", "easyocr")
 
 
 def test_scan_sample_cnc_blueprint_and_fallback_history(tmp_path: Path, monkeypatch) -> None:

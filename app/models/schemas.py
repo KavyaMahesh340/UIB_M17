@@ -115,6 +115,7 @@ class ScanDrawingResponse(BaseModel):
     pages: list[DrawingPageOut] = Field(default_factory=list)
     blocks: list[OcrBlockOut] = Field(default_factory=list)
     category_counts: dict[str, int] = Field(default_factory=dict)
+    mapped_blocks: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
 
 
 class SupabaseVerifyResponse(BaseModel):

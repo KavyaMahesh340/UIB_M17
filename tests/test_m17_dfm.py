@@ -199,3 +199,88 @@ def test_real_iso_cad_ocr_normalization_and_border_exclusion() -> None:
     assert _is_border_grid_or_title_box(1300, 1300, 850, 500, 2400, 1916) is True
     # Actual internal part view stays included
     assert _is_border_grid_or_title_box(455, 1004, 397, 473, 2400, 1916) is False
+
+
+def test_block_mapper_populates_and_validates_dedicated_tables() -> None:
+    from app.models.schemas import OcrBlockCreate
+    from app.services.block_mapper import map_and_validate_blocks
+
+    blocks = [
+        OcrBlockCreate(
+            page_number=1,
+            text="PART NO: M17-BRKT-004 DWG NO: DWG-2026-017 REV: B SCALE: 1:1 UNITS: MM",
+            normalized_text="PART NO: M17-BRKT-004 DWG NO: DWG-2026-017 REV: B SCALE: 1:1 UNITS: MM",
+            confidence=0.95,
+            bbox_x=970,
+            bbox_y=800,
+            bbox_w=400,
+            bbox_h=120,
+            category="title_block",
+        ),
+        OcrBlockCreate(
+            page_number=1,
+            text="1. ALL DIMENSIONS IN MM PER ISO 2768-mK",
+            normalized_text="1. ALL DIMENSIONS IN MM PER ISO 2768-mK",
+            confidence=0.92,
+            bbox_x=960,
+            bbox_y=360,
+            bbox_w=320,
+            bbox_h=28,
+            category="note",
+        ),
+        OcrBlockCreate(
+            page_number=1,
+            text="140.0 +/-0.05 MM",
+            normalized_text="140.0 +/-0.05 MM",
+            confidence=0.94,
+            bbox_x=430,
+            bbox_y=145,
+            bbox_w=200,
+            bbox_h=28,
+            category="tolerance",
+        ),
+        OcrBlockCreate(
+            page_number=1,
+            text="PERPENDICULARITY 0.2 DATUM B",
+            normalized_text="PERPENDICULARITY 0.2 DATUM B",
+            confidence=0.90,
+            bbox_x=150,
+            bbox_y=120,
+            bbox_w=180,
+            bbox_h=28,
+            category="gdt",
+        ),
+        OcrBlockCreate(
+            page_number=1,
+            text="MATERIAL: AL 6061-T6",
+            normalized_text="MATERIAL: AL 6061-T6",
+            confidence=0.96,
+            bbox_x=960,
+            bbox_y=320,
+            bbox_w=220,
+            bbox_h=28,
+            category="material",
+        ),
+    ]
+
+    mapped = map_and_validate_blocks("dwg-test-1", blocks)
+    assert len(mapped["title_block"]) == 1
+    tb = mapped["title_block"][0]
+    assert tb["part_number"] == "M17-BRKT-004"
+    assert tb["drawing_number"] == "DWG-2026-017"
+    assert tb["revision_details"] == "B"
+    assert tb["is_valid"] is True
+
+    assert len(mapped["notes_block"]) == 1
+    assert "ISO 2768-mK" in mapped["notes_block"][0]["standard_refs"]
+
+    assert len(mapped["dimension_block"]) == 1
+    assert mapped["dimension_block"][0]["nominal_value"] == 140.0
+    assert mapped["dimension_block"][0]["upper_tol"] == 0.05
+
+    assert len(mapped["gdt_block"]) == 1
+    assert mapped["gdt_block"][0]["characteristic"] == "perpendicularity"
+    assert mapped["gdt_block"][0]["datum_refs"] == ["B"]
+
+    assert len(mapped["material_finish_block"]) == 1
+    assert mapped["material_finish_block"][0]["material_spec"] == "MATERIAL: AL 6061-T6"

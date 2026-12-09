@@ -123,6 +123,13 @@
           </div>
         </div>
         <div class="form-row">
+          <label for="ocrEngineSelect">OCR Engine</label>
+          <select id="ocrEngineSelect" class="select">
+            <option value="tesseract" selected>Tesseract OCR (Default)</option>
+            <option value="easyocr">EasyOCR (PyTorch)</option>
+          </select>
+        </div>
+        <div class="form-row">
           <label for="tenantInput">Tenant ID</label>
           <input id="tenantInput" type="text" value="default" placeholder="default" />
         </div>
@@ -298,8 +305,13 @@
           </div>
 
           <div class="sb-section">
+            <h3>4. Mapped &amp; Validated Supabase Tables</h3>
+            <div id="sbMappedTables" class="summary-grid"></div>
+          </div>
+
+          <div class="sb-section">
             <div class="sb-section-head">
-              <h3>3. <code>public.m17_ocr_blocks</code> (Persisted Rows)</h3>
+              <h3>5. <code>public.m17_ocr_blocks</code> (All Raw Blocks)</h3>
               <button id="toggleJsonBtn" type="button" class="btn-link">Show JSON Payload</button>
             </div>
             <div class="table-wrap compact-wrap">

@@ -31,6 +31,7 @@ const el = {
   browseBtn: document.getElementById("browseBtn"),
   sampleProcessSelect: document.getElementById("sampleProcessSelect"),
   sampleBtn: document.getElementById("sampleBtn"),
+  ocrEngineSelect: document.getElementById("ocrEngineSelect"),
   tenantInput: document.getElementById("tenantInput"),
   scanProgress: document.getElementById("scanProgress"),
   scanProgressText: document.getElementById("scanProgressText"),
@@ -77,6 +78,7 @@ const el = {
   sbDrawingKv: document.getElementById("sbDrawingKv"),
   copyDrawingIdBtn: document.getElementById("copyDrawingIdBtn"),
   sbPagesTbody: document.getElementById("sbPagesTbody"),
+  sbMappedTables: document.getElementById("sbMappedTables"),
   sbBlocksTbody: document.getElementById("sbBlocksTbody"),
   toggleJsonBtn: document.getElementById("toggleJsonBtn"),
   sbRawJson: document.getElementById("sbRawJson"),
@@ -229,6 +231,7 @@ async function uploadAndScan(file) {
   const form = new FormData();
   form.append("file", file);
   form.append("tenant_id", el.tenantInput.value.trim() || "default");
+  form.append("ocr_engine", el.ocrEngineSelect.value);
 
   try {
     const res = await fetch("/api/m17/drawings/scan", { method: "POST", body: form });
@@ -250,8 +253,9 @@ async function runSampleScan() {
   setLoading(true, `Generating ${formatProcess(proc)} sample, scanning OCR & saving...`);
   try {
     const tenant = encodeURIComponent(el.tenantInput.value.trim() || "default");
+    const engine = encodeURIComponent(el.ocrEngineSelect.value);
     const res = await fetch(
-      `/api/m17/drawings/scan-sample?tenant_id=${tenant}&process=${encodeURIComponent(proc)}`,
+      `/api/m17/drawings/scan-sample?tenant_id=${tenant}&process=${encodeURIComponent(proc)}&ocr_engine=${engine}`,
       { method: "POST" }
     );
     const data = await res.json();
@@ -629,6 +633,10 @@ function renderSupabaseInspector(scan) {
     ["m17_drawing_pages", counts.m17_drawing_pages ?? pages.length],
     ["m17_ocr_blocks", counts.m17_ocr_blocks ?? blocks.length],
     ["m17_dfm_findings", findingsCount],
+    ["ocr_blocks.title_block", counts["ocr_blocks.title_block"] ?? (scan.mapped_blocks?.title_block?.length || 0)],
+    ["ocr_blocks.notes_block", counts["ocr_blocks.notes_block"] ?? (scan.mapped_blocks?.notes_block?.length || 0)],
+    ["ocr_blocks.dimension_block", counts["ocr_blocks.dimension_block"] ?? (scan.mapped_blocks?.dimension_block?.length || 0)],
+    ["ocr_blocks.material_finish_block", counts["ocr_blocks.material_finish_block"] ?? (scan.mapped_blocks?.material_finish_block?.length || 0)],
   ]
     .map(
       ([tbl, n]) => `
@@ -637,6 +645,35 @@ function renderSupabaseInspector(scan) {
         <div class="sb-table-count">${n} row${n === 1 ? "" : "s"}</div>
       </div>`
     )
+    .join("");
+
+  const mapped = scan.mapped_blocks || {};
+  const mappedSections = [
+    ["title_block", "Title Block (ocr_blocks.title_block)"],
+    ["notes_block", "Notes Block (ocr_blocks.notes_block)"],
+    ["dimension_block", "Dimensions & Threads (ocr_blocks.dimension_block)"],
+    ["gdt_block", "GD&T Frames (ocr_blocks.gdt_block)"],
+    ["material_finish_block", "Material & Finish (ocr_blocks.material_finish_block)"],
+  ];
+  el.sbMappedTables.innerHTML = mappedSections
+    .map(([tbl, label]) => {
+      const rows = mapped[tbl] || [];
+      if (!rows.length) {
+        return `<div class="summary-card"><h3>${label}: 0 rows</h3><div class="muted">No rows mapped for this drawing.</div></div>`;
+      }
+      const preview = rows
+        .slice(0, 6)
+        .map((r) => {
+          const validBadge = r.is_valid === false ? "INVALID" : "VALID";
+          const summary =
+            r.part_number || r.drawing_number
+              ? `Part: ${r.part_number || "-"} | Dwg: ${r.drawing_number || "-"} | Rev: ${r.revision_details || "-"} | Units: ${r.units || "-"}`
+              : r.note_text || r.raw_text || JSON.stringify(r);
+          return `<div class="summary-tag">[${validBadge}] ${escapeHtml(summary)}</div>`;
+        })
+        .join("");
+      return `<div class="summary-card"><h3>${label}: ${rows.length} row${rows.length === 1 ? "" : "s"}</h3><div class="summary-tags">${preview}</div></div>`;
+    })
     .join("");
 
   const kvEntries = [

@@ -23,6 +23,7 @@ from app.models.schemas import (
     SupabaseReceipt,
     SupabaseVerifyResponse,
 )
+from app.services.block_mapper import map_and_validate_blocks
 from app.services.ingestion import SUPPORTED_EXTENSIONS, ingest_drawing
 from app.services.ocr_classifier import predict_manufacturing_process
 from app.services.ocr_service import scan_page_ocr
@@ -130,15 +131,19 @@ def _build_supabase_receipt(
     drawing_out: DrawingRecordOut,
     pages: list[DrawingPageOut],
     blocks: list[OcrBlockOut],
+    mapped_counts: dict[str, int] | None = None,
 ) -> SupabaseReceipt:
     settings = get_settings()
+    tables_written = {
+        "m17_drawings": 1,
+        "m17_drawing_pages": len(pages),
+        "m17_ocr_blocks": len(blocks),
+    }
+    if mapped_counts:
+        tables_written.update(mapped_counts)
     return SupabaseReceipt(
         target_url=settings.supabase_url if saved_to_supabase else "local-fallback-store",
-        tables_written={
-            "m17_drawings": 1,
-            "m17_drawing_pages": len(pages),
-            "m17_ocr_blocks": len(blocks),
-        },
+        tables_written=tables_written,
         drawing_id=drawing_out.id,
         page_ids=[p.id for p in pages if p.id],
         sample_block_ids=[b.id for b in blocks[:5] if b.id],
@@ -153,6 +158,7 @@ def _process_and_save_drawing(
     filename: str,
     file_size_bytes: int,
     tenant_id: str,
+    ocr_engine: str | None = None,
 ) -> ScanDrawingResponse:
     settings = get_settings()
     started = time.perf_counter()
@@ -168,7 +174,7 @@ def _process_and_save_drawing(
     all_blocks: list[OcrBlockCreate] = []
 
     for page in preprocessed_pages:
-        page_blocks = scan_page_ocr(page)
+        page_blocks = scan_page_ocr(page, engine_override=ocr_engine)
         page_raw_text = "\n".join(b.text for b in page_blocks)
         all_blocks.extend(page_blocks)
         page_outs.append(
@@ -214,17 +220,21 @@ def _process_and_save_drawing(
         },
     )
 
+    mapped_blocks = map_and_validate_blocks(drawing_id, all_blocks)
+    mapped_counts = service.save_mapped_blocks(drawing_id, mapped_blocks)
+
     counts = dict(Counter(b.category for b in saved_blocks))
     return ScanDrawingResponse(
         saved_to_supabase=saved_to_supabase,
         persistence_note=note,
         supabase_receipt=_build_supabase_receipt(
-            saved_to_supabase, drawing_out, saved_pages, saved_blocks
+            saved_to_supabase, drawing_out, saved_pages, saved_blocks, mapped_counts
         ),
         drawing=drawing_out,
         pages=saved_pages,
         blocks=saved_blocks,
         category_counts=counts,
+        mapped_blocks=mapped_blocks,
     )
 
 
@@ -232,6 +242,7 @@ def _process_and_save_drawing(
 async def scan_drawing_and_save(
     file: Annotated[UploadFile, File(...)],
     tenant_id: Annotated[str | None, Form()] = None,
+    ocr_engine: Annotated[str | None, Form()] = None,
 ) -> ScanDrawingResponse:
     """Upload a 2D engineering drawing (PDF/PNG/JPG), scan OCR text, and save to Supabase."""
     settings = get_settings()
@@ -263,6 +274,7 @@ async def scan_drawing_and_save(
             filename=filename,
             file_size_bytes=len(payload),
             tenant_id=effective_tenant,
+            ocr_engine=ocr_engine,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -274,6 +286,7 @@ async def scan_drawing_and_save(
 async def scan_sample_drawing(
     tenant_id: Annotated[str | None, Query()] = None,
     process: Annotated[ProcessType, Query()] = "cnc_machining",
+    ocr_engine: Annotated[str | None, Query()] = None,
 ) -> ScanDrawingResponse:
     """Generate a synthetic mechanical blueprint PNG (CNC, Sheet Metal, or Casting), scan OCR, and save to Supabase."""
     settings = get_settings()
@@ -295,6 +308,7 @@ async def scan_sample_drawing(
         filename=filename,
         file_size_bytes=raw_file_path.stat().st_size,
         tenant_id=effective_tenant,
+        ocr_engine=ocr_engine,
     )
 
 
@@ -328,14 +342,19 @@ async def get_scanned_drawing(drawing_id: str) -> ScanDrawingResponse:
         if from_supabase
         else "Loaded from local fallback store (configure Supabase .env for cloud persistence)."
     )
+    mapped_blocks = await run_in_threadpool(service.get_mapped_blocks, drawing_id)
+    mapped_counts = {k: len(v) for k, v in mapped_blocks.items()}
     return ScanDrawingResponse(
         saved_to_supabase=from_supabase,
         persistence_note=note,
-        supabase_receipt=_build_supabase_receipt(from_supabase, drawing, pages, blocks),
+        supabase_receipt=_build_supabase_receipt(
+            from_supabase, drawing, pages, blocks, mapped_counts
+        ),
         drawing=drawing,
         pages=pages,
         blocks=blocks,
         category_counts=counts,
+        mapped_blocks=mapped_blocks,
     )
 
 

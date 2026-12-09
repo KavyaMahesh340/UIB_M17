@@ -603,3 +603,57 @@ class SupabaseService:
                         self._write_local_store(store)
                         return False, DfmFindingOut(**f)
         return None
+
+    def save_mapped_blocks(
+        self, drawing_id: str, mapped_blocks: dict[str, list[dict[str, Any]]]
+    ) -> dict[str, int]:
+        """Persist validated block rows into the dedicated `ocr_blocks` schema tables."""
+        written: dict[str, int] = {}
+        if self.client is not None:
+            for table_name, rows in mapped_blocks.items():
+                key = f"ocr_blocks.{table_name}"
+                if not rows:
+                    written[key] = 0
+                    continue
+                try:
+                    res = self.client.schema("ocr_blocks").table(table_name).insert(rows).execute()
+                    written[key] = len(res.data)
+                except Exception:
+                    written[key] = 0
+
+        with _LOCAL_STORE_LOCK:
+            store = self._read_local_store()
+            for item in store.get("drawings", []):
+                if item["drawing"]["id"] == drawing_id:
+                    item["mapped_blocks"] = mapped_blocks
+                    self._write_local_store(store)
+                    break
+        return written
+
+    def get_mapped_blocks(self, drawing_id: str) -> dict[str, list[dict[str, Any]]]:
+        """Fetch mapped & validated rows from the 5 tables in `ocr_blocks` schema."""
+        tables = (
+            "title_block",
+            "notes_block",
+            "dimension_block",
+            "gdt_block",
+            "material_finish_block",
+        )
+        result: dict[str, list[dict[str, Any]]] = {t: [] for t in tables}
+        if self.client is not None:
+            loaded_any = False
+            for t in tables:
+                try:
+                    res = self.client.schema("ocr_blocks").table(t).select("*").eq("drawing_id", drawing_id).execute()
+                    result[t] = res.data or []
+                    loaded_any = True
+                except Exception:
+                    pass
+            if loaded_any:
+                return result
+
+        store = self._read_local_store()
+        for item in store.get("drawings", []):
+            if item["drawing"]["id"] == drawing_id:
+                return item.get("mapped_blocks", result)
+        return result

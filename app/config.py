@@ -17,9 +17,10 @@ class Settings(BaseSettings):
     supabase_storage_bucket: str = "m17-drawings"
     upload_to_supabase_storage: bool = False
 
-    ocr_engine: str = "paddleocr"
+    ocr_engine: str = "tesseract"
     ocr_languages: str = "en"
     ocr_use_gpu: bool = False
+    tesseract_cmd: str = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
     render_dpi: int = 300
     upload_dir: str = "uploads"
     default_tenant_id: str = "default"
