@@ -76,6 +76,7 @@ m17model/
 │       ├── ingestion.py              # PyMuPDF 300-DPI PDF rendering, vector extraction, OpenCV upscaling/deskew
 │       ├── ocr_service.py            # RapidOCR (PaddleOCR ONNX) & EasyOCR scanning + vector/OCR merging
 │       ├── ocr_classifier.py         # CAD text normalization, block categorization, hybrid ML + rule router
+│       ├── block_mapper.py           # Maps OCR blocks into validated title/notes/dimension/GD&T/material-finish rows
 │       ├── geometry_extractor.py     # Thick-line CAD contour, hole, pocket, bend line & Shapely clearance math
 │       ├── dfm_agents.py             # AGENT_ROUTER + CNC, Sheet Metal, and Casting/Forging domain agents
 │       ├── report_export.py          # Annotated Redline PDF & CSV report builders
@@ -88,7 +89,9 @@ m17model/
 │   └── app.js                        # Canvas zoom/overlays, router confirmation, DFM findings & DB verification
 ├── supabase/migrations/
 │   ├── 001_m17_ocr_schema.sql        # Core tables, indexes, triggers, RLS, baseline rules & storage bucket
-│   └── 002_m17_dfm_policies_and_rules.sql # Findings/rules RLS write policies & expanded rule seeds
+│   ├── 002_m17_dfm_policies_and_rules.sql # Findings/rules RLS write policies & expanded rule seeds
+│   ├── 003_m17_mapped_block_tables.sql    # (superseded by 004) public.*_blocks variant of the mapped tables
+│   └── 004_ocr_blocks_schema.sql          # Active `ocr_blocks` schema: title/notes/dimension/GD&T/material-finish blocks
 ├── tests/
 │   ├── test_m17_ocr.py               # OCR classifier, PDF vector & Supabase persistence tests
 │   └── test_m17_dfm.py               # Geometry extractor, CNC/Sheet/Casting agents, border exclusion & export tests
@@ -104,6 +107,7 @@ m17model/
 - **`public.m17_drawings`** — Master drawing metadata, `raw_ocr_text`, `ocr_block_count`, `predicted_process`, `process_confidence`, `process_signals`, `confirmed_process`, `process_override_reason`, `dfm_summary`, `last_dfm_run_at`, and `metadata` (`process_scores`, `rule_evidence`).
 - **`public.m17_drawing_pages`** — Per-page vision prep metrics (`dpi`, `width_px`, `height_px`, `skew_angle_deg`, `is_vector_pdf`, `preprocessed_image_path`).
 - **`public.m17_ocr_blocks`** — Every scanned text block with `confidence`, `bbox_x/y/w/h`, `polygon`, `source_type` (`ocr` | `pdf_vector`), `category`, and `parsed_metadata`.
+- **`ocr_blocks.title_block`**, **`ocr_blocks.notes_block`**, **`ocr_blocks.dimension_block`**, **`ocr_blocks.gdt_block`**, **`ocr_blocks.material_finish_block`** — Normalized, validated rows produced by `app/services/block_mapper.py` from the raw OCR blocks (migration `004`).
 - **`public.m17_dfm_rules`** — Multi-tenant configurable JSONB thresholds per process (`CNC-01..03`, `SM-01..03`, `CF-01..02`).
 - **`public.m17_dfm_findings`** — Persisted DFM violations with `rule_code`, `severity`, `measured_value`, `threshold_limit`, `bbox`, `ai_advice`, and `status` (`open` | `resolved` | `ignored`).
 - **Storage Bucket:** `m17-drawings` (optional raw/preprocessed file upload via `UPLOAD_TO_SUPABASE_STORAGE=true`).
@@ -133,9 +137,14 @@ m17model/
 ## Setup & Running Locally
 
 ### 1. Apply Supabase Migrations
-Run both files in order in your **Supabase SQL Editor** (or via Supabase CLI/MCP):
+Run these files in order in your **Supabase SQL Editor** (or via Supabase CLI/MCP):
 1. `supabase/migrations/001_m17_ocr_schema.sql`
 2. `supabase/migrations/002_m17_dfm_policies_and_rules.sql`
+3. `supabase/migrations/004_ocr_blocks_schema.sql`
+
+> `003_m17_mapped_block_tables.sql` is superseded by `004` (the app writes to the `ocr_blocks` schema, not `public.*_blocks`) and can be skipped.
+>
+> After applying `004`, add `ocr_blocks` to **Dashboard → Project Settings → Data API → Exposed schemas**, otherwise PostgREST returns `PGRST106` and mapped blocks silently fall back to the local store.
 
 ### 2. Configure Environment (`.env`)
 Copy `.env.example` to `.env` and fill in your Supabase project credentials:

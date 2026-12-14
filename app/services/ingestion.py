@@ -3,12 +3,33 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pymupdf
+from PIL import Image
 
 from app.models.schemas import OcrBlockCreate
 from app.services.ocr_classifier import classify_ocr_block, normalize_engineering_text
 
 
-SUPPORTED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+SUPPORTED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
+
+
+def _load_bgr_image(file_path: Path) -> np.ndarray | None:
+    """Decode raster image robustly via OpenCV imdecode with Pillow fallback (handles WebP/RGBA/16-bit/non-ASCII)."""
+    try:
+        raw_bytes = file_path.read_bytes()
+        if raw_bytes:
+            arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+            bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if bgr is not None:
+                return bgr
+    except Exception:
+        pass
+
+    try:
+        with Image.open(file_path) as pil_img:
+            rgb = pil_img.convert("RGB")
+            return cv2.cvtColor(np.array(rgb), cv2.COLOR_RGB2BGR)
+    except Exception:
+        return None
 
 
 @dataclass
@@ -198,7 +219,7 @@ def ingest_drawing(
                     )
                 )
     else:
-        bgr = cv2.imread(str(file_path))
+        bgr = _load_bgr_image(file_path)
         if bgr is None:
             raise ValueError(f"Unable to decode image file: {file_path.name}")
         deskewed_bgr, enhanced_gray, skew = _enhance_for_ocr(bgr)

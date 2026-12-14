@@ -19,7 +19,7 @@ _THREAD_RE = re.compile(
     re.IGNORECASE,
 )
 _TOLERANCE_RE = re.compile(
-    r"(?:±\s*\d+(?:[.,]\d+)?|\+\s*/\s*-\s*\d+(?:[.,]\d+)?|\+\d+(?:[.,]\d+)?\s*/\s*-\d+(?:[.,]\d+)?|\bISO\s*2768(?:-[A-Za-z]+)?\b|\b1SO\s*2768\b|\bH[5-9]\b|\bg[5-8]\b)",
+    r"(?:±\s*\d+(?:[.,]\d+)?|\+\s*/\s*-\s*\d+(?:[.,]\d+)?|\+\d+(?:[.,]\d+)?\s*/\s*-\d+(?:[.,]\d+)?|\bTOLERANCES?\s*:|\bISO\s*2768(?:-[A-Za-z]+)?\b|\b1SO\s*2768\b|\bH[5-9]\b|\bg[5-8]\b)",
     re.IGNORECASE,
 )
 _GDT_RE = re.compile(
@@ -43,7 +43,7 @@ _DIMENSION_RE = re.compile(
     re.IGNORECASE,
 )
 _NOTE_RE = re.compile(
-    r"\b(NOTE[S]?|ALL\s+DIMENSIONS|UNLESS\s+OTHERWISE\s+SPECIFIED|U\.O\.S\.|BREAK\s+ALL\s+SHARP\s+EDGES|DEBURR|CHAMFER)\b",
+    r"(?:^\s*\d+\.\s+[A-Z]|\b(?:NOTE[S]?|ALL\s+DIMENSIONS|UNLESS\s+OTHERWISE\s+SPECIFIED|U\.O\.S\.|BREAK\s+ALL\s+SHARP\s+EDGES|DEBURR|CHAMFER)\b)",
     re.IGNORECASE,
 )
 
@@ -107,6 +107,9 @@ def classify_ocr_block(text: str) -> tuple[BlockCategory, dict[str, Any]]:
         return "general", meta
 
     if _TITLE_BLOCK_RE.search(norm):
+        return "title_block", meta
+    # Drawing/part codes like MB-512-R1 or M17-BRKT-004 should not be classified as radius dimensions
+    if re.fullmatch(r"[A-Z]{1,6}(?:-[A-Z0-9]{1,8}){1,4}", norm, re.I):
         return "title_block", meta
     if _GDT_RE.search(norm):
         return "gdt", meta

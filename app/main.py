@@ -41,6 +41,7 @@ def create_app() -> FastAPI:
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.get("/api/health", response_model=HealthResponse, tags=["System"])
+    @app.get("/health", response_model=HealthResponse, include_in_schema=False)
     async def health() -> HealthResponse:
         service = SupabaseService()
         sb = await run_in_threadpool(service.check_health)
