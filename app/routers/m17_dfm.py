@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
@@ -72,12 +73,18 @@ async def run_dfm_agent(
     )
 
     severity_counts = dict(Counter(f.severity for f in findings))
+    sm_inspection = (
+        geo_summaries[0].pop("sheet_metal_inspection", None)
+        if active_process == "sheet_metal" and geo_summaries
+        else None
+    )
     dfm_summary = {
         "agent_name": agent_name,
         "active_process": active_process,
         "severity_counts": severity_counts,
         "evaluations": [e.model_dump() for e in evaluations],
         "geometry_summary": geo_summaries,
+        "sheet_metal_inspection": sm_inspection,
     }
 
     saved_to_supabase, note, saved_findings = await run_in_threadpool(
@@ -99,6 +106,7 @@ async def run_dfm_agent(
         evaluations=evaluations,
         findings=saved_findings,
         severity_counts=severity_counts,
+        sheet_metal_inspection=sm_inspection,
     )
 
 
@@ -144,19 +152,26 @@ async def download_dfm_report(
     _, findings = await run_in_threadpool(service.get_dfm_findings, drawing_id)
 
     stem = drawing.filename.rsplit(".", 1)[0]
+    ascii_stem = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\/' else "_" for ch in stem).strip("_") or "drawing"
     if format == "csv":
         content = await run_in_threadpool(generate_dfm_csv, drawing, findings)
+        utf8_name = quote(f"{stem}_m17_dfm_report.csv")
         return Response(
             content=content,
             media_type="text/csv",
-            headers={"Content-Disposition": f'attachment; filename="{stem}_m17_dfm_report.csv"'},
+            headers={
+                "Content-Disposition": f'attachment; filename="{ascii_stem}_m17_dfm_report.csv"; filename*=UTF-8\'\'{utf8_name}'
+            },
         )
 
     pdf_bytes = await run_in_threadpool(generate_dfm_pdf, drawing, pages, findings)
+    utf8_name = quote(f"{stem}_m17_dfm_report.pdf")
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{stem}_m17_dfm_report.pdf"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{ascii_stem}_m17_dfm_report.pdf"; filename*=UTF-8\'\'{utf8_name}'
+        },
     )
 
 

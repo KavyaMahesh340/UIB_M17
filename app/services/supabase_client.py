@@ -465,12 +465,15 @@ class SupabaseService:
                     self.client.table("m17_dfm_rules")
                     .select("*")
                     .in_("tenant_id", ["default", tenant_id])
-                    .eq("is_active", True)
                     .execute()
                 )
-                # Ensure tenant overrides come after 'default' so caller merges cleanly
+                # Ensure tenant overrides come after 'default' so tenant active/inactive overrides win
                 rows = sorted(res.data, key=lambda r: 0 if r.get("tenant_id") == "default" else 1)
-                return True, [DfmRuleOut(**row) for row in rows]
+                merged: dict[str, DfmRuleOut] = {}
+                for row in rows:
+                    r = DfmRuleOut(**row)
+                    merged[r.rule_code] = r
+                return True, list(merged.values())
             except Exception:
                 pass
         return False, []

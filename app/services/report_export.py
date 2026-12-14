@@ -8,6 +8,7 @@ import cv2
 import pymupdf
 
 from app.models.schemas import DfmFindingOut, DrawingPageOut, DrawingRecordOut
+from app.services.ingestion import _load_bgr_image
 
 
 _SEVERITY_RGB = {
@@ -77,7 +78,7 @@ def generate_dfm_pdf(
         img_path = Path(p.preprocessed_image_path)
         if not img_path.exists():
             continue
-        bgr = cv2.imread(str(img_path))
+        bgr = _load_bgr_image(img_path)
         if bgr is None:
             continue
 

@@ -292,6 +292,7 @@ async function fetchDrawing(drawingId) {
         evaluations: summary.evaluations || [],
         findings: findData.findings || [],
         severity_counts: findData.severity_counts || summary.severity_counts || {},
+        sheet_metal_inspection: summary.sheet_metal_inspection || null,
       };
     } else {
       state.currentDfm = null;
@@ -530,7 +531,38 @@ function renderDfmResults() {
   `;
 
   const geo = (dfm.geometry_summary && dfm.geometry_summary[0]) || {};
+  const sm = dfm.sheet_metal_inspection || null;
+  let smBannerHtml = "";
+  if (sm) {
+    const interp = sm.drawing_interpretation || {};
+    const mcp = sm.mcp_status || {};
+    const mcpLabel = mcp.connected ? `FreeCAD MCP: ${escapeHtml(mcp.document_name || "Connected")}` : "FreeCAD MCP: Fallback (OCR + OpenCV + Shapely)";
+    const conflictsHtml = (sm.conflicts || []).length
+      ? `<div class="sm-conflict-box">Conflict Alert: ${escapeHtml(sm.conflicts.join(" | "))}</div>`
+      : "";
+    smBannerHtml = `
+      <div class="sm-inspection-banner">
+        <div class="sm-inspection-top">
+          <div>
+            <strong>Sheet Metal Intelligence</strong>
+            <span class="pill pill-blue" style="margin-left:6px;">${mcpLabel}</span>
+          </div>
+          <span class="verdict-pill verdict-${escapeHtml(sm.final_inspection_verdict || "NOT_EVALUABLE")}">
+            Verdict: ${escapeHtml(sm.final_inspection_verdict || "NOT_EVALUABLE")}
+          </span>
+        </div>
+        <div class="sm-inspection-meta">
+          <span>Material: <b>${escapeHtml(interp.material || "Unspecified")}</b></span>
+          <span>Thickness: <b>${interp.thickness_mm != null ? `${interp.thickness_mm} mm` : "Missing"}</b></span>
+          <span>Bend R: <b>${interp.bend_radius_mm != null ? `R${interp.bend_radius_mm} mm` : "Missing"}</b></span>
+          <span>Features: <b>${(sm.detected_sheet_metal_features || []).length}</b></span>
+        </div>
+        ${conflictsHtml}
+      </div>`;
+  }
+
   el.dfmGeometryCard.innerHTML = `
+    ${smBannerHtml}
     <strong>${escapeHtml(dfm.agent_name)}</strong> &bull;
     Part contours: <b>${geo.part_contours ?? 0}</b> &bull;
     Holes: <b>${geo.holes_detected ?? 0}</b> &bull;
@@ -539,20 +571,59 @@ function renderDfmResults() {
     Scale: <code>${geo.mm_per_px ?? "-"} mm/px</code> (${escapeHtml(geo.scale_source || "-")})
   `;
 
-  el.dfmEvalList.innerHTML = (dfm.evaluations || [])
-    .map(
-      (ev) => `
-      <div class="eval-row">
-        <div>
-          <code>${escapeHtml(ev.rule_code)}</code> <strong>${escapeHtml(ev.title)}</strong>
-          <div class="muted">${escapeHtml(ev.details)}</div>
-        </div>
-        <span class="pill ${ev.status === "passed" ? "pill-ok" : "pill-danger"}">
-          ${ev.status === "passed" ? "PASS" : "FLAGGED"}
-        </span>
-      </div>`
-    )
-    .join("");
+  if (sm && Array.isArray(sm.dfm_rule_findings) && sm.dfm_rule_findings.length) {
+    const activeVerdict = state.smVerdictFilter || "ALL";
+    const countsByV = { ALL: sm.dfm_rule_findings.length, FAIL: 0, REVIEW: 0, PASS: 0, NOT_EVALUABLE: 0 };
+    sm.dfm_rule_findings.forEach((r) => {
+      countsByV[r.verdict] = (countsByV[r.verdict] || 0) + 1;
+    });
+    const chipsHtml = Object.entries(countsByV)
+      .map(
+        ([v, n]) =>
+          `<button class="chip ${activeVerdict === v ? "active" : ""}" data-verdict="${v}">${v} (${n})</button>`
+      )
+      .join("");
+    const visibleRules = sm.dfm_rule_findings.filter(
+      (r) => activeVerdict === "ALL" || r.verdict === activeVerdict
+    );
+    el.dfmEvalList.innerHTML = `
+      <div class="sm-verdict-filters">${chipsHtml}</div>
+      ${visibleRules
+        .map(
+          (r) => `
+          <div class="eval-row">
+            <div>
+              <code>${escapeHtml(r.rule_id)}</code> <strong>${escapeHtml(r.rule_name || r.rule_id)}</strong>
+              <span class="muted">(${escapeHtml(r.feature_id)} &bull; ${escapeHtml(r.measurement_source)})</span>
+              <div class="muted">${escapeHtml(r.explanation)}</div>
+            </div>
+            <span class="verdict-pill verdict-${escapeHtml(r.verdict)}">${escapeHtml(r.verdict)}</span>
+          </div>`
+        )
+        .join("")}`;
+
+    el.dfmEvalList.querySelectorAll(".chip[data-verdict]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.smVerdictFilter = btn.dataset.verdict;
+        renderDfmResults();
+      });
+    });
+  } else {
+    el.dfmEvalList.innerHTML = (dfm.evaluations || [])
+      .map(
+        (ev) => `
+        <div class="eval-row">
+          <div>
+            <code>${escapeHtml(ev.rule_code)}</code> <strong>${escapeHtml(ev.title)}</strong>
+            <div class="muted">${escapeHtml(ev.details)}</div>
+          </div>
+          <span class="pill ${ev.status === "passed" ? "pill-ok" : "pill-danger"}">
+            ${ev.status === "passed" ? "PASS" : "FLAGGED"}
+          </span>
+        </div>`
+      )
+      .join("");
+  }
 
   if (!findings.length) {
     el.dfmFindingsList.innerHTML = '<div class="banner banner-ok">All M17 manufacturability checks passed with zero open findings.</div>';

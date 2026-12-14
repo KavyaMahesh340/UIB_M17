@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     upload_dir: str = "uploads"
     default_tenant_id: str = "default"
 
+    freecad_mcp_url: str = ""
+    freecad_mcp_timeout_sec: float = 5.0
+    freecad_allowed_workspaces: str = ""
+
     @property
     def upload_path(self) -> Path:
         path = Path(self.upload_dir)

@@ -13,6 +13,10 @@ from app.models.schemas import (
     ProcessType,
 )
 from app.services.geometry_extractor import ExtractedGeometry, extract_page_geometry
+from app.services.sheet_metal.master_agent import (
+    SheetMetalInspectionReport,
+    run_sheet_metal_master_agent,
+)
 
 
 _DEFAULT_RULES: list[DfmRuleOut] = [
@@ -378,138 +382,17 @@ def _run_sheet_metal_agent(
     rules: dict[str, DfmRuleOut],
     ocr_blocks: list[OcrBlockOut],
     geometries: list[ExtractedGeometry],
-) -> tuple[list[DfmCheckEvaluation], list[DfmFindingOut]]:
-    evaluations: list[DfmCheckEvaluation] = []
-    findings: list[DfmFindingOut] = []
-
-    thickness_mm, bend_radius_mm, bend_block = _parse_sheet_thickness_and_bend(ocr_blocks)
-
-    # 1. SM-01: Hole-to-Part Edge Spacing >= 2.0 * thickness
-    r_sm01 = rules.get("SM-01")
-    if r_sm01:
-        mult = float(r_sm01.thresholds.get("thickness_multiplier", 2.0))
-        req_edge = round(mult * thickness_mm, 2)
-        flagged_sm01 = False
-        holes_checked = 0
-
-        for geo in geometries:
-            for hole in geo.holes:
-                if hole.edge_clearance_mm is None:
-                    continue
-                holes_checked += 1
-                if hole.edge_clearance_mm < req_edge:
-                    flagged_sm01 = True
-                    findings.append(
-                        DfmFindingOut(
-                            drawing_id=drawing_id,
-                            rule_id=r_sm01.id,
-                            page_number=geo.page_number,
-                            rule_code="SM-01",
-                            title=r_sm01.title,
-                            severity=r_sm01.severity,
-                            measured_value=hole.edge_clearance_mm,
-                            threshold_limit=req_edge,
-                            unit="mm",
-                            bbox={**hole.bbox, "page_number": geo.page_number},
-                            ai_advice=(
-                                f"Hole (Ø{hole.diameter_mm} mm) is {hole.edge_clearance_mm} mm from the part edge, "
-                                f"below the minimum {req_edge} mm (2.0× {thickness_mm} mm sheet thickness). "
-                                f"Shift hole inward by at least {round(req_edge - hole.edge_clearance_mm, 2)} mm to prevent edge bulging."
-                            ),
-                        )
-                    )
-
-        evaluations.append(
-            DfmCheckEvaluation(
-                rule_code="SM-01",
-                title=r_sm01.title,
-                formula=r_sm01.formula_description,
-                status="flagged" if flagged_sm01 else "passed",
-                details=f"Evaluated {holes_checked} hole(s) against >= {req_edge} mm edge margin (THK {thickness_mm} mm).",
-            )
-        )
-
-    # 2. SM-02: Hole-to-Bend Line Distance >= 2.5 * thickness + bend_radius
-    r_sm02 = rules.get("SM-02")
-    if r_sm02:
-        mult = float(r_sm02.thresholds.get("thickness_multiplier", 2.5))
-        req_bend = round(mult * thickness_mm + bend_radius_mm, 2)
-        flagged_sm02 = False
-        bend_holes_checked = 0
-
-        for geo in geometries:
-            for hole in geo.holes:
-                if hole.bend_clearance_mm is None:
-                    continue
-                bend_holes_checked += 1
-                if hole.bend_clearance_mm < req_bend:
-                    flagged_sm02 = True
-                    findings.append(
-                        DfmFindingOut(
-                            drawing_id=drawing_id,
-                            rule_id=r_sm02.id,
-                            page_number=geo.page_number,
-                            rule_code="SM-02",
-                            title=r_sm02.title,
-                            severity=r_sm02.severity,
-                            measured_value=hole.bend_clearance_mm,
-                            threshold_limit=req_bend,
-                            unit="mm",
-                            bbox={**hole.bbox, "page_number": geo.page_number},
-                            ai_advice=(
-                                f"Hole (Ø{hole.diameter_mm} mm) lies {hole.bend_clearance_mm} mm from the bend line, "
-                                f"violating minimum {req_bend} mm (2.5× {thickness_mm} mm + R{bend_radius_mm} mm). "
-                                f"Move the hole away from the press-brake bend zone or convert to a slot to avoid oval warping."
-                            ),
-                        )
-                    )
-
-        evaluations.append(
-            DfmCheckEvaluation(
-                rule_code="SM-02",
-                title=r_sm02.title,
-                formula=r_sm02.formula_description,
-                status="flagged" if flagged_sm02 else "passed",
-                details=f"Evaluated {bend_holes_checked} hole-to-bend distance(s) against >= {req_bend} mm.",
-            )
-        )
-
-    # 3. SM-03: Corner Bend Relief Notches
-    r_sm03 = rules.get("SM-03")
-    if r_sm03:
-        has_relief = any(re.search(r"RELIEF|NOTCH", b.text, re.I) for b in ocr_blocks)
-        has_bend = bend_block is not None or any(g.bend_line_count > 0 for g in geometries)
-        flagged_sm03 = has_bend and not has_relief
-        if flagged_sm03 and bend_block is not None:
-            findings.append(
-                DfmFindingOut(
-                    drawing_id=drawing_id,
-                    rule_id=r_sm03.id,
-                    page_number=bend_block.page_number,
-                    rule_code="SM-03",
-                    title=r_sm03.title,
-                    severity=r_sm03.severity,
-                    measured_value=0.0,
-                    threshold_limit=thickness_mm,
-                    unit="mm",
-                    bbox=_block_bbox_dict(bend_block),
-                    ai_advice=(
-                        f"Bend feature detected without an explicit bend-relief notch note. Add corner bend "
-                        f"relief notches >= {thickness_mm} mm wide (1.0× sheet thickness) to prevent edge tearing."
-                    ),
-                )
-            )
-        evaluations.append(
-            DfmCheckEvaluation(
-                rule_code="SM-03",
-                title=r_sm03.title,
-                formula=r_sm03.formula_description,
-                status="flagged" if flagged_sm03 else "passed",
-                details="Verified bend relief notch callout presence.",
-            )
-        )
-
-    return evaluations, findings
+    pages: list[DrawingPageOut] | None = None,
+    raw_db_rules: list[DfmRuleOut] | None = None,
+) -> tuple[list[DfmCheckEvaluation], list[DfmFindingOut], SheetMetalInspectionReport]:
+    evaluations, findings, report = run_sheet_metal_master_agent(
+        drawing_id=drawing_id,
+        pages=pages or [],
+        ocr_blocks=ocr_blocks,
+        geometries=geometries,
+        db_rules=raw_db_rules if raw_db_rules is not None else list(rules.values()),
+    )
+    return evaluations, findings, report
 
 
 def _run_casting_agent(
@@ -695,9 +578,17 @@ def execute_dfm_domain_agent(
                 page_blocks = [b for b in ocr_blocks if b.page_number == p.page_number]
                 geometries.append(extract_page_geometry(img_path, p.page_number, page_blocks))
 
+    geo_summaries = [dict(g.summary) for g in geometries]
     rules_map = _select_rules_for_process(db_rules, process_type)
     route = AGENT_ROUTER.get(process_type)
-    if route is not None:
+    if process_type == "sheet_metal":
+        agent_name = "Sheet Metal Agent"
+        evaluations, findings, sm_report = _run_sheet_metal_agent(
+            drawing_id, rules_map, ocr_blocks, geometries, pages=pages, raw_db_rules=db_rules
+        )
+        if geo_summaries:
+            geo_summaries[0]["sheet_metal_inspection"] = sm_report.model_dump(mode="json")
+    elif route is not None:
         agent_name, agent_fn = route
         evaluations, findings = agent_fn(drawing_id, rules_map, ocr_blocks, geometries)
     else:
@@ -705,5 +596,4 @@ def execute_dfm_domain_agent(
         evaluations = []
         findings = []
 
-    geo_summaries = [g.summary for g in geometries]
     return agent_name, geo_summaries, evaluations, findings

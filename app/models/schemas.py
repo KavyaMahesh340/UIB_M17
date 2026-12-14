@@ -185,6 +185,7 @@ class RunDfmResponse(BaseModel):
     evaluations: list[DfmCheckEvaluation] = Field(default_factory=list)
     findings: list[DfmFindingOut] = Field(default_factory=list)
     severity_counts: dict[str, int] = Field(default_factory=dict)
+    sheet_metal_inspection: dict[str, Any] | None = None
 
 
 class UpdateFindingStatusRequest(BaseModel):
