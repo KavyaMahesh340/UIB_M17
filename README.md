@@ -1,23 +1,23 @@
 # M17 — Manufacturing Domain Agents & AI Drawing Checker
 
-An end-to-end **Design for Manufacturability (DFM)** and **2D CAD Blueprint Inspection** system for the **M17 module**. It ingests 2D mechanical engineering drawings (`PDF`, `PNG`, `JPG`, `BMP`, `TIFF`), extracts text and 2D geometry, routes blueprints through an interactive **Process Router Confirmation Gate** (`CNC Machining`, `Sheet Metal`, or `Casting & Forging`), runs deterministic geometry & domain-specific DFM checks, pins redline warnings onto exact drawing coordinates, exports annotated PDF/CSV reports, and persists everything in **Supabase (PostgreSQL)**.
+An end-to-end **Design for Manufacturability (DFM)** and **2D CAD Blueprint Inspection** system for the **M17 module**. It ingests 2D mechanical engineering drawings (`PDF`, `PNG`, `JPG`, `BMP`, `TIFF`, `WEBP`), extracts text via **Tesseract OCR** and 2D geometry via **OpenCV + Shapely** (with optional **FreeCAD MCP** CAD geometry), routes blueprints through an interactive **Process Router Confirmation Gate** (`CNC Machining`, `Sheet Metal`, or `Casting & Forging`), runs deterministic DFM checks with a **4-state verdict system (`PASS`, `FAIL`, `REVIEW`, `NOT_EVALUABLE`)**, pins redline warnings onto exact drawing coordinates, exports annotated PDF/CSV reports, and persists everything in **Supabase (PostgreSQL)**.
 
 ---
 
 ## End-to-End Workflow (5 Stages)
 
 1. **01. Blueprint Upload & Multi-Format Ingestion**
-   - Drag-and-drop web upload for vector PDFs, scanned PDFs, and raster images (`PNG`, `JPG`, `BMP`, `TIFF`), plus built-in sample blueprint generators (`CNC Machining`, `Sheet Metal`, `Casting & Forging`).
+   - Drag-and-drop web upload for vector PDFs, scanned PDFs, and raster images (`PNG`, `JPG`, `BMP`, `TIFF`, `WEBP`), with Unicode-safe `cv2.imdecode` + `Pillow` decoding and built-in sample blueprint generators (`CNC Machining`, `Sheet Metal`, `Casting & Forging`).
 2. **02. Vision Prep & Engineering OCR**
    - **PyMuPDF** renders PDFs at **300 DPI** and extracts embedded vector text spans with bounding boxes.
    - **OpenCV** upscales low-resolution raster drawings (up to `2400 px`), estimates and corrects scan skew, and applies unsharp masking + CLAHE contrast enhancement.
-   - **PaddleOCR (`rapidocr-onnxruntime`)** (primary) and **EasyOCR** (configurable fallback) extract text blocks, normalize CAD/ISO OCR quirks (e.g., `miled` → `milled`, `Ra32` → `Ra 3.2`, `1SO 2768` → `ISO 2768`, `4XM6X10.12DEEP` → `4X M6 x 1.0 - 12 DEEP`), and classify blocks (`dimension`, `tolerance`, `thread`, `material`, `surface_finish`, `gdt`, `note`, `title_block`, `general`).
+   - **Tesseract OCR (`pytesseract`)** (primary, with a dedicated 1.5× upscaled line-removed pass for bordered title blocks and hatch-noise filtering) and **EasyOCR** (optional fallback) extract text blocks, normalize CAD/ISO OCR quirks, and classify blocks (`dimension`, `tolerance`, `thread`, `material`, `surface_finish`, `gdt`, `note`, `title_block`, `general`).
 3. **03. Hybrid Process Router & Confirmation Gate**
-   - Combines a trained **scikit-learn TF-IDF + LogisticRegression** classifier (`app/ml/process_classifier.joblib`) with deterministic engineering keyword rules.
+   - Combines a trained **scikit-learn TF-IDF + LogisticRegression** classifier (`app/ml/process_classifier.joblib`, `98.95%` 5-fold CV accuracy on `96` samples) with deterministic engineering keyword rules.
    - Produces a 3-way percentage breakdown (`CNC Machining %`, `Sheet Metal %`, `Casting & Forging %`) with matched rule evidence and prompts the engineer to confirm or override the route before executing domain checks.
-4. **04. Context-Aware M17 Domain Agents & 2D Geometry Math**
+4. **04. Context-Aware M17 Domain Agents, FreeCAD MCP & Python DFM Engine**
    - **OpenCV + Shapely** extract solid CAD part contours, internal pockets, sharp ~90° pocket corners, circular holes, and interior bend lines—filtering out sheet border grids, corner fiducials, title blocks, GD&T frames, and thin dimension extension loops.
-   - Routes the confirmed drawing via `AGENT_ROUTER` to the dedicated specialist agent loaded with configurable rules from Supabase `m17_dfm_rules`.
+   - **Sheet Metal Intelligence & DFM Engine (`app/services/sheet_metal/`)** optionally connects to a read-only **FreeCAD MCP** server (`neka-nat/freecad-mcp`), builds `UnifiedEvidence` with conflict resolution (never guessing contradictory values), and runs modular Python DFM rules returning `PASS`, `FAIL`, `REVIEW`, or `NOT_EVALUABLE`.
 5. **05. Interactive Redlines, Supabase Persistence & Report Export**
    - Pins severity-coded redline boxes (`critical`, `warning`, `review`) with plain-English fix advice onto exact drawing coordinates.
    - Saves all records in Supabase (`m17_drawings`, `m17_drawing_pages`, `m17_ocr_blocks`, `m17_dfm_findings`) with live DB verification and exports **annotated PDF Redline Reports** and Excel-ready **CSV Inspection Sheets**.
@@ -30,9 +30,10 @@ An end-to-end **Design for Manufacturability (DFM)** and **2D CAD Blueprint Insp
 |---|---|---|
 | **Web API & Server** | Python 3.14, `FastAPI`, `Uvicorn`, `Pydantic`, `pydantic-settings`, `python-dotenv`, `python-multipart` | Async REST APIs, request validation, static UI serving, `.env` config |
 | **Document & Vision Prep** | `PyMuPDF` (`pymupdf`), `OpenCV` (`opencv-python`), `Pillow`, `NumPy` | 300-DPI PDF rendering, vector text extraction, upscaling, deskewing, thick-line solid contour filtering |
-| **OCR Engines** | `rapidocr-onnxruntime` (PaddleOCR ONNX, primary), `EasyOCR` + `PyTorch` (optional fallback) | High-accuracy text & bounding-box extraction on dense CAD blueprints |
+| **OCR Engines** | `pytesseract` (**Tesseract OCR**, primary), `EasyOCR` + `PyTorch` (optional fallback) | Line-grouped CAD text extraction, line-removed title-block crop OCR, and bounding boxes |
+| **CAD MCP Adapter** | `FreeCADMCPClient` (`httpx` JSON-RPC) | Optional read-only integration with `neka-nat/freecad-mcp` for native CAD geometry |
 | **2D Geometry Math** | `Shapely`, `NumPy`, `OpenCV` (`findContours`, `HoughLinesP`, `minEnclosingCircle`, `approxPolyDP`), Python `re` | Hole-to-edge & hole-to-bend clearances, sharp corner angle math, pocket/wall ratios, `mm_per_px` scale calibration |
-| **Machine Learning & Routing** | `scikit-learn` (`FeatureUnion`, word + char n-gram `TfidfVectorizer`, `LogisticRegression`), `joblib` | Hybrid ML + rule-based manufacturing process classification (`98.95%` 5-fold CV accuracy on 95 samples) + live feedback retraining |
+| **Machine Learning & Routing** | `scikit-learn` (`FeatureUnion`, word + char n-gram `TfidfVectorizer`, `LogisticRegression`), `joblib` | Hybrid ML + rule-based manufacturing process classification (`98.95%` 5-fold CV accuracy on 96 samples) + live feedback retraining |
 | **Database & Storage** | `Supabase` (`supabase-py`, PostgreSQL, Row-Level Security, Storage bucket `m17-drawings`) | Multi-tenant persistence for drawings, pages, OCR blocks, configurable DFM rules, and findings (with local JSON fallback if unconfigured) |
 | **Report Generation** | `PyMuPDF`, `OpenCV`, Python `csv` | Annotated PDF redline report generation and UTF-8 CSV export |
 | **Frontend UI** | `HTML5`, `CSS3`, `Vanilla JavaScript`, inline `SVG` overlay | Interactive blueprint canvas (zoom/fit), color-coded OCR & redline layers, Process Router confirmation cards, Supabase Output Inspector |
@@ -47,9 +48,7 @@ An end-to-end **Design for Manufacturability (DFM)** and **2D CAD Blueprint Insp
 | **CNC Machining Agent** | `CNC-01` | Internal Pocket Corner Radius | `Radius >= 1.5 mm` (`>= 1/3 pocket depth`) & sharp ~90° pocket corner detection |
 | **CNC Machining Agent** | `CNC-02` | Blind Tap-Drill Clearance | `Drill depth >= thread depth + 1.5 * pitch` (supports both `DEPTH` and `DEEP` blind callouts) |
 | **CNC Machining Agent** | `CNC-03` | Deep Narrow Pocket Tool Reach | `Pocket depth / min width <= 4.0` |
-| **Sheet Metal Agent** | `SM-01` | Hole-to-Part Edge Spacing | `Clearance >= 2.0 * sheet thickness` |
-| **Sheet Metal Agent** | `SM-02` | Hole-to-Bend Line Distance | `Clearance >= 2.5 * thickness + bend radius` |
-| **Sheet Metal Agent** | `SM-03` | Corner Bend Relief Notches | Verifies bend relief notch note (`>= 1.0 * sheet thickness`) when bends are present |
+| **Sheet Metal Agent** | `SM-01..03`, `SM-BEND-01..06`, `SM-HOLE-01..04`, `SM-CUT-01..03`, `SM-SLOT-01..03`, `SM-REL-02`, `SM-FLG-01..02`, `SM-MAT-01..02`, `SM-MFG-01`, `SM-XFT-01` | Modular Sheet Metal DFM Engine: bend radius/ratio/angle, hole/cutout/slot clearances & ligaments, bend relief, flange height/clearance, material & machine envelope, 2D Shapely interference (`PASS` / `FAIL` / `REVIEW` / `NOT_EVALUABLE`) |
 | **Casting & Forging Agent** | `CF-01` | Wall Draft Angle & Uniformity | `>= 1.0° external / >= 2.0° internal` draft angle |
 | **Casting & Forging Agent** | `CF-02` | Wall-Thickness Uniformity & Junctions | `Max wall / min wall ratio <= 2.0x` |
 
@@ -74,11 +73,15 @@ m17model/
 │   │   └── m17_dfm.py                # Run DFM agent, rules, findings status, PDF/CSV report, model retrain
 │   └── services/
 │       ├── ingestion.py              # PyMuPDF 300-DPI PDF rendering, vector extraction, OpenCV upscaling/deskew
-│       ├── ocr_service.py            # RapidOCR (PaddleOCR ONNX) & EasyOCR scanning + vector/OCR merging
+│       ├── ocr_service.py            # Tesseract OCR (primary) & EasyOCR scanning + title-block crop pass
 │       ├── ocr_classifier.py         # CAD text normalization, block categorization, hybrid ML + rule router
 │       ├── block_mapper.py           # Maps OCR blocks into validated title/notes/dimension/GD&T/material-finish rows
 │       ├── geometry_extractor.py     # Thick-line CAD contour, hole, pocket, bend line & Shapely clearance math
 │       ├── dfm_agents.py             # AGENT_ROUTER + CNC, Sheet Metal, and Casting/Forging domain agents
+│       ├── sheet_metal/
+│       │   ├── freecad_mcp.py        # Optional read-only FreeCAD MCP client adapter
+│       │   ├── master_agent.py       # Sheet Metal Master Agent, UnifiedEvidence & conflict resolution
+│       │   └── dfm/                  # Modular Python DFM rule engine (bend, hole, cutout, slot, relief, flange, material, mfg, cross-feature)
 │       ├── report_export.py          # Annotated Redline PDF & CSV report builders
 │       └── supabase_client.py        # Supabase CRUD, verification queries & local fallback store
 ├── scripts/
@@ -94,7 +97,8 @@ m17model/
 │   └── 004_ocr_blocks_schema.sql          # Active `ocr_blocks` schema: title/notes/dimension/GD&T/material-finish blocks
 ├── tests/
 │   ├── test_m17_ocr.py               # OCR classifier, PDF vector & Supabase persistence tests
-│   └── test_m17_dfm.py               # Geometry extractor, CNC/Sheet/Casting agents, border exclusion & export tests
+│   ├── test_m17_dfm.py               # Geometry extractor, CNC/Sheet/Casting agents, border exclusion & export tests
+│   └── test_sheet_metal_dfm_engine.py # Sheet Metal DFM rules, unit conversion, 4-state verdicts & FreeCAD MCP tests
 ├── .env.example
 ├── .gitignore
 └── requirements.txt
@@ -151,8 +155,14 @@ Copy `.env.example` to `.env` and fill in your Supabase project credentials:
 ```env
 SUPABASE_URL=https://your-project-ref.supabase.co
 SUPABASE_KEY=your-supabase-publishable-or-service-role-key
-OCR_ENGINE=paddleocr
+OCR_ENGINE=tesseract
+OCR_LANGUAGES=eng
 RENDER_DPI=300
+# Optional: path to tesseract.exe if not in PATH / Program Files
+# TESSERACT_CMD=C:\Program Files\Tesseract-OCR\tesseract.exe
+# Optional: FreeCAD MCP server (read-only CAD geometry)
+# FREECAD_MCP_URL=http://127.0.0.1:8080/mcp
+# FREECAD_MCP_TIMEOUT_SEC=5.0
 ```
 
 ### 3. Install Dependencies & Train/Verify Model
@@ -170,5 +180,5 @@ Open **http://127.0.0.1:8000** in your browser.
 
 ### 5. Run Tests
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests\test_m17_dfm.py -v
+.\.venv\Scripts\python.exe -m pytest -v
 ```
