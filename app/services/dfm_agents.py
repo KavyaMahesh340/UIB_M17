@@ -117,6 +117,186 @@ def _select_rules_for_process(
     return merged
 
 
+def _default_bbox(ocr_blocks: list[OcrBlockOut], page_number: int = 1) -> dict[str, Any]:
+    for b in ocr_blocks:
+        return _block_bbox_dict(b)
+    return {"x": 40, "y": 40, "w": 200, "h": 40, "page_number": page_number}
+
+
+def _evaluate_generic_rules(
+    *,
+    drawing_id: str,
+    rules: dict[str, DfmRuleOut],
+    ocr_blocks: list[OcrBlockOut],
+    geometries: list[ExtractedGeometry],
+    handled_codes: set[str],
+) -> tuple[list[DfmCheckEvaluation], list[DfmFindingOut]]:
+    """
+    Evaluate client-added custom rules (no hardcoded handler) using generic schemas:
+      - {metric, operator, value, unit?, recommendation?}
+      - {keyword_present: "..."} / {keyword_absent: "..."}
+      - {ocr_pattern: "...", operator, value, unit?, recommendation?}
+    This makes manually added rules actually evaluated by the agent.
+    """
+    evaluations: list[DfmCheckEvaluation] = []
+    findings: list[DfmFindingOut] = []
+    text_blob = "\n".join(b.text for b in ocr_blocks)
+    text_upper = text_blob.upper()
+    holes = [h for g in geometries for h in g.holes]
+    metrics: dict[str, float | None] = {
+        "hole_count": float(len(holes)),
+        "min_hole_diameter_mm": min((h.diameter_mm for h in holes), default=None),
+        "max_hole_diameter_mm": max((h.diameter_mm for h in holes), default=None),
+        "min_edge_clearance_mm": min((h.edge_clearance_mm for h in holes if h.edge_clearance_mm is not None), default=None),
+        "min_bend_clearance_mm": min((h.bend_clearance_mm for h in holes if h.bend_clearance_mm is not None), default=None),
+        "pocket_count": float(sum(len(g.pockets) for g in geometries)),
+        "bend_line_count": float(sum(g.bend_line_count for g in geometries)),
+        "part_count": float(sum(g.part_count for g in geometries)),
+    }
+
+    def _cmp(actual: float, op: str, threshold: float) -> bool:
+        if op == ">=": return actual >= threshold
+        if op == ">": return actual > threshold
+        if op == "<=": return actual <= threshold
+        if op == "<": return actual < threshold
+        if op == "==": return abs(actual - threshold) <= 1e-6
+        return actual >= threshold
+
+    for code, rule in rules.items():
+        if code in handled_codes:
+            continue
+        th = rule.thresholds or {}
+        bbox = _default_bbox(ocr_blocks)
+        status = "passed"
+        details = ""
+        actual_val: float | None = None
+        threshold_val: float | None = None
+        unit = str(th.get("unit") or rule.thresholds.get("unit") or "")
+
+        try:
+            if "keyword_present" in th:
+                kw = str(th["keyword_present"]).strip()
+                ok = kw.upper() in text_upper
+                status = "passed" if ok else "flagged"
+                details = f"Keyword '{kw}' {'found' if ok else 'NOT found'} in drawing text."
+                if not ok:
+                    findings.append(DfmFindingOut(
+                        drawing_id=drawing_id, rule_id=rule.id, page_number=bbox.get("page_number", 1),
+                        rule_code=rule.rule_code, title=rule.title, severity=rule.severity,
+                        measured_value=None, threshold_limit=None, unit="text", bbox=bbox,
+                        ai_advice=f"Required note/keyword '{kw}' is missing. Add it to the drawing to satisfy this client rule.",
+                    ))
+            elif "keyword_absent" in th:
+                kw = str(th["keyword_absent"]).strip()
+                ok = kw.upper() not in text_upper
+                status = "passed" if ok else "flagged"
+                details = f"Forbidden keyword '{kw}' {'not present' if ok else 'WAS found'}."
+                if not ok:
+                    findings.append(DfmFindingOut(
+                        drawing_id=drawing_id, rule_id=rule.id, page_number=bbox.get("page_number", 1),
+                        rule_code=rule.rule_code, title=rule.title, severity=rule.severity,
+                        measured_value=None, threshold_limit=None, unit="text", bbox=bbox,
+                        ai_advice=f"Forbidden keyword '{kw}' was found in the drawing. Remove/replace it to satisfy this client rule.",
+                    ))
+            elif "ocr_pattern" in th and "value" in th:
+                pattern = str(th["ocr_pattern"])
+                op = str(th.get("operator", ">="))
+                threshold_val = float(th["value"])
+                unit = str(th.get("unit", unit))
+                match_val = None
+                match_block = None
+                for b in ocr_blocks:
+                    m = re.search(pattern, b.text, re.I)
+                    if m:
+                        grp = m.group(1) if m.groups() else m.group(0)
+                        try:
+                            match_val = float(str(grp).replace(",", "."))
+                            match_block = b
+                            break
+                        except Exception:
+                            continue
+                actual_val = match_val
+                if match_val is None:
+                    status = "flagged"
+                    details = f"Pattern '{pattern}' not found in OCR text; cannot confirm compliance."
+                    findings.append(DfmFindingOut(
+                        drawing_id=drawing_id, rule_id=rule.id, page_number=bbox.get("page_number", 1),
+                        rule_code=rule.rule_code, title=rule.title, severity="review",
+                        measured_value=None, threshold_limit=threshold_val, unit=unit, bbox=bbox,
+                        ai_advice=f"Could not find value matching '{pattern}' in the drawing. Add/clarify this value.",
+                    ))
+                else:
+                    ok = _cmp(match_val, op, threshold_val)
+                    status = "passed" if ok else "flagged"
+                    details = f"Measured {match_val} {unit} (required {op} {threshold_val} {unit})."
+                    if not ok:
+                        findings.append(DfmFindingOut(
+                            drawing_id=drawing_id, rule_id=rule.id, page_number=(match_block.page_number if match_block else bbox.get("page_number", 1)),
+                            rule_code=rule.rule_code, title=rule.title, severity=rule.severity,
+                            measured_value=match_val, threshold_limit=threshold_val, unit=unit,
+                            bbox=_block_bbox_dict(match_block) if match_block else bbox,
+                            ai_advice=str(th.get("recommendation") or f"Value {match_val} {unit} violates rule ({op} {threshold_val} {unit}). Adjust design."),
+                        ))
+            elif "metric" in th and "value" in th:
+                metric = str(th["metric"]).strip().lower()
+                op = str(th.get("operator", ">="))
+                threshold_val = float(th["value"])
+                unit = str(th.get("unit", unit))
+                actual_val = metrics.get(metric)
+                if actual_val is None:
+                    status = "flagged"
+                    details = f"Metric '{metric}' could not be measured from this drawing."
+                    findings.append(DfmFindingOut(
+                        drawing_id=drawing_id, rule_id=rule.id, page_number=bbox.get("page_number", 1),
+                        rule_code=rule.rule_code, title=rule.title, severity="review",
+                        measured_value=None, threshold_limit=threshold_val, unit=unit, bbox=bbox,
+                        ai_advice=f"Metric '{metric}' is not available from OCR/geometry for this drawing. Provide the value explicitly or use an ocr_pattern rule.",
+                    ))
+                else:
+                    ok = _cmp(float(actual_val), op, threshold_val)
+                    status = "passed" if ok else "flagged"
+                    details = f"{metric} = {actual_val} {unit} (required {op} {threshold_val} {unit})."
+                    if not ok:
+                        # pick a bbox from a hole if relevant
+                        hole_bbox = None
+                        if holes and "hole" in metric:
+                            h0 = holes[0]
+                            hole_bbox = {**h0.bbox, "page_number": h0.page_number}
+                        findings.append(DfmFindingOut(
+                            drawing_id=drawing_id, rule_id=rule.id, page_number=(hole_bbox or bbox).get("page_number", 1),
+                            rule_code=rule.rule_code, title=rule.title, severity=rule.severity,
+                            measured_value=float(actual_val), threshold_limit=threshold_val, unit=unit,
+                            bbox=hole_bbox or bbox,
+                            ai_advice=str(th.get("recommendation") or f"{metric} is {actual_val} {unit} but must be {op} {threshold_val} {unit}."),
+                        ))
+            else:
+                status = "flagged"
+                details = "Custom rule has no supported threshold schema; not auto-evaluable."
+                findings.append(DfmFindingOut(
+                    drawing_id=drawing_id, rule_id=rule.id, page_number=bbox.get("page_number", 1),
+                    rule_code=rule.rule_code, title=rule.title, severity="review",
+                    measured_value=None, threshold_limit=None, unit=unit, bbox=bbox,
+                    ai_advice=(
+                        "Custom rule saved but not auto-evaluable. Use thresholds schema like "
+                        '{"metric":"min_hole_diameter_mm","operator":">=","value":3.0,"unit":"mm"} '
+                        'or {"keyword_present":"DEBURR"} or {"ocr_pattern":"R(\\\\d+\\\\.?\\\\d*)","operator":">=","value":1.5}.'
+                    ),
+                ))
+        except Exception as exc:
+            status = "flagged"
+            details = f"Rule evaluation error: {exc}"
+
+        evaluations.append(DfmCheckEvaluation(
+            rule_code=rule.rule_code,
+            title=rule.title,
+            formula=rule.formula_description or str(th),
+            status=status,
+            details=details,
+        ))
+
+    return evaluations, findings
+
+
 def _run_cnc_agent(
     drawing_id: str,
     rules: dict[str, DfmRuleOut],
@@ -356,6 +536,16 @@ def _run_cnc_agent(
             )
         )
 
+    # Evaluate any client-added custom CNC rules (generic)
+    ge, gf = _evaluate_generic_rules(
+        drawing_id=drawing_id,
+        rules=rules,
+        ocr_blocks=ocr_blocks,
+        geometries=geometries,
+        handled_codes={"CNC-01", "CNC-02", "CNC-03"},
+    )
+    evaluations.extend(ge)
+    findings.extend(gf)
     return evaluations, findings
 
 
@@ -545,6 +735,15 @@ def _run_casting_agent(
             )
         )
 
+    ge, gf = _evaluate_generic_rules(
+        drawing_id=drawing_id,
+        rules=rules,
+        ocr_blocks=ocr_blocks,
+        geometries=geometries,
+        handled_codes={"CF-01", "CF-02"},
+    )
+    evaluations.extend(ge)
+    findings.extend(gf)
     return evaluations, findings
 
 

@@ -476,7 +476,111 @@ class SupabaseService:
                 return True, list(merged.values())
             except Exception:
                 pass
-        return False, []
+
+        # Local fallback: return tenant+default rules from store
+        with _LOCAL_STORE_LOCK:
+            store = self._read_local_store()
+            rows = store.get("dfm_rules", [])
+        merged: dict[str, DfmRuleOut] = {}
+        for row in sorted(rows, key=lambda r: 0 if r.get("tenant_id") == "default" else 1):
+            if row.get("tenant_id") in ("default", tenant_id):
+                merged[row["rule_code"]] = DfmRuleOut(**row)
+        return False, list(merged.values())
+
+    def create_dfm_rule(self, payload: dict[str, Any]) -> tuple[bool, str, DfmRuleOut]:
+        """Create or upsert a client DFM rule in Supabase (m17_dfm_rules)."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        rule_code = str(payload["rule_code"]).strip().upper()
+        tenant_id = str(payload.get("tenant_id") or "default").strip() or "default"
+        record: dict[str, Any] = {
+            "tenant_id": tenant_id,
+            "process_type": payload["process_type"],
+            "rule_code": rule_code,
+            "title": str(payload["title"]).strip(),
+            "severity": payload.get("severity", "warning"),
+            "formula_description": str(payload.get("formula_description") or "").strip(),
+            "thresholds": payload.get("thresholds") or {},
+            "is_active": bool(payload.get("is_active", True)),
+        }
+
+        if self.client is not None:
+            try:
+                res = (
+                    self.client.table("m17_dfm_rules")
+                    .upsert(record, on_conflict="tenant_id,rule_code")
+                    .execute()
+                )
+                if res.data:
+                    return True, "Rule saved to Supabase (m17_dfm_rules).", DfmRuleOut(**res.data[0])
+            except Exception as exc:
+                # Fall through to local store
+                local_note = f"Supabase rule save failed ({exc}); saved locally."
+        else:
+            local_note = "Supabase not configured; rule saved locally."
+
+        with _LOCAL_STORE_LOCK:
+            store = self._read_local_store()
+            rules = store.setdefault("dfm_rules", [])
+            existing = next((r for r in rules if r.get("tenant_id") == tenant_id and r.get("rule_code") == rule_code), None)
+            if existing:
+                existing.update(record)
+                existing["updated_at"] = now_iso
+                out = DfmRuleOut(**existing)
+            else:
+                record_out = {**record, "id": f"local-rule-{rule_code}-{tenant_id}", "created_at": now_iso}
+                rules.append(record_out)
+                out = DfmRuleOut(**record_out)
+            self._write_local_store(store)
+        return False, local_note, out
+
+    def update_dfm_rule(self, rule_id: str, patch: dict[str, Any]) -> tuple[bool, str, DfmRuleOut] | None:
+        """Update an existing DFM rule by id (Supabase) or local fallback."""
+        if not patch:
+            return None
+
+        if self.client is not None:
+            try:
+                res = (
+                    self.client.table("m17_dfm_rules")
+                    .update(patch)
+                    .eq("id", rule_id)
+                    .execute()
+                )
+                if res.data:
+                    return True, "Rule updated in Supabase.", DfmRuleOut(**res.data[0])
+            except Exception:
+                pass
+
+        with _LOCAL_STORE_LOCK:
+            store = self._read_local_store()
+            for r in store.get("dfm_rules", []):
+                if r.get("id") == rule_id:
+                    r.update(patch)
+                    r["updated_at"] = datetime.now(timezone.utc).isoformat()
+                    self._write_local_store(store)
+                    return False, "Rule updated in local fallback store.", DfmRuleOut(**r)
+        return None
+
+    def delete_dfm_rule(self, rule_id: str) -> tuple[bool, str]:
+        """Delete a DFM rule by id."""
+        if self.client is not None:
+            try:
+                res = self.client.table("m17_dfm_rules").delete().eq("id", rule_id).execute()
+                if res.data:
+                    return True, "Rule deleted from Supabase."
+                # If not found in supabase, try local below
+            except Exception:
+                pass
+
+        with _LOCAL_STORE_LOCK:
+            store = self._read_local_store()
+            rules = store.get("dfm_rules", [])
+            new_rules = [r for r in rules if r.get("id") != rule_id]
+            if len(new_rules) != len(rules):
+                store["dfm_rules"] = new_rules
+                self._write_local_store(store)
+                return False, "Rule deleted from local fallback store."
+        return False, "Rule not found."
 
     def save_dfm_findings(
         self,

@@ -145,6 +145,25 @@ class DfmRuleOut(BaseModel):
     is_active: bool = True
 
 
+class CreateDfmRuleRequest(BaseModel):
+    tenant_id: str = "default"
+    process_type: ProcessType
+    rule_code: str = Field(min_length=2, max_length=40)
+    title: str = Field(min_length=2, max_length=200)
+    severity: Literal["critical", "warning", "review"] = "warning"
+    formula_description: str = ""
+    thresholds: dict[str, Any] = Field(default_factory=dict)
+    is_active: bool = True
+
+
+class UpdateDfmRuleRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=200)
+    severity: Literal["critical", "warning", "review"] | None = None
+    formula_description: str | None = None
+    thresholds: dict[str, Any] | None = None
+    is_active: bool | None = None
+
+
 class DfmFindingOut(BaseModel):
     id: str | None = None
     drawing_id: str

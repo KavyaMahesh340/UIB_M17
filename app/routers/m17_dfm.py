@@ -9,10 +9,12 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
 from app.models.schemas import (
+    CreateDfmRuleRequest,
     DfmFindingOut,
     DfmRuleOut,
     RunDfmRequest,
     RunDfmResponse,
+    UpdateDfmRuleRequest,
     UpdateFindingStatusRequest,
 )
 from app.services.dfm_agents import execute_dfm_domain_agent
@@ -33,6 +35,46 @@ async def list_dfm_rules(tenant_id: str = Query(default="default")) -> dict:
         "count": len(rules),
         "rules": [r.model_dump(mode="json") for r in rules],
     }
+
+
+@router.post("/rules", response_model=dict)
+async def create_dfm_rule(body: CreateDfmRuleRequest) -> dict:
+    """
+    Create (or upsert) a client DFM rule in Supabase (m17_dfm_rules).
+    The rule is picked up automatically on the next 'Run DFM Agent' because
+    the agent loads rules from Supabase per drawing/tenant.
+    """
+    service = SupabaseService()
+    from_supabase, note, rule = await run_in_threadpool(service.create_dfm_rule, body.model_dump(mode="json"))
+    return {
+        "saved_to_supabase": from_supabase,
+        "message": note,
+        "rule": rule.model_dump(mode="json"),
+    }
+
+
+@router.patch("/rules/{rule_id}", response_model=dict)
+async def patch_dfm_rule(rule_id: str, body: UpdateDfmRuleRequest) -> dict:
+    """Update an existing DFM rule (title/severity/thresholds/is_active)."""
+    patch = {k: v for k, v in body.model_dump(mode="json").items() if v is not None}
+    if not patch:
+        raise HTTPException(status_code=400, detail="No fields to update.")
+    service = SupabaseService()
+    res = await run_in_threadpool(service.update_dfm_rule, rule_id, patch)
+    if res is None:
+        raise HTTPException(status_code=404, detail=f"Rule '{rule_id}' not found.")
+    from_supabase, note, rule = res
+    return {"saved_to_supabase": from_supabase, "message": note, "rule": rule.model_dump(mode="json")}
+
+
+@router.delete("/rules/{rule_id}", response_model=dict)
+async def delete_dfm_rule(rule_id: str) -> dict:
+    """Delete a DFM rule by id."""
+    service = SupabaseService()
+    from_supabase, note = await run_in_threadpool(service.delete_dfm_rule, rule_id)
+    if note == "Rule not found.":
+        raise HTTPException(status_code=404, detail=note)
+    return {"deleted": True, "from_supabase": from_supabase, "message": note}
 
 
 @router.post("/drawings/{drawing_id}/run-dfm", response_model=RunDfmResponse)

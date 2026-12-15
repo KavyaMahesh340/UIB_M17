@@ -366,7 +366,55 @@
 
       <!-- TAB 5: DFM RULES FROM SUPABASE -->
       <div id="tabRules" class="tab-content">
-        <p class="muted" style="margin-bottom: 8px;">Loaded dynamically from <code>public.m17_dfm_rules</code></p>
+        <p class="muted" style="margin-bottom: 8px;">Loaded dynamically from <code>public.m17_dfm_rules</code>. Rules added here are saved to Supabase and evaluated by the agent on the next run.</p>
+
+        <div class="sb-section" style="margin-bottom:12px;">
+          <div class="sb-section-head">
+            <h3>Add / Update Rule (Manual)</h3>
+            <span class="muted">Upserts by tenant + rule code</span>
+          </div>
+          <div style="display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap:8px; margin-bottom:8px;">
+            <label class="muted">Process
+              <select id="ruleProcessSelect" class="select" style="width:100%; margin-top:4px;">
+                <option value="cnc_machining">CNC Machining</option>
+                <option value="sheet_metal">Sheet Metal</option>
+                <option value="casting_forging">Casting &amp; Forging</option>
+              </select>
+            </label>
+            <label class="muted">Rule Code
+              <input id="ruleCodeInput" class="search-input" style="width:100%; margin-top:4px;" placeholder="e.g. CNC-10" />
+            </label>
+            <label class="muted">Severity
+              <select id="ruleSeveritySelect" class="select" style="width:100%; margin-top:4px;">
+                <option value="warning">warning</option>
+                <option value="critical">critical</option>
+                <option value="review">review</option>
+              </select>
+            </label>
+            <label class="muted">Title
+              <input id="ruleTitleInput" class="search-input" style="width:100%; margin-top:4px;" placeholder="Rule title" />
+            </label>
+          </div>
+          <label class="muted">Formula / Description
+            <input id="ruleFormulaInput" class="search-input" style="width:100%; margin-top:4px;" placeholder="Human-readable rule description" />
+          </label>
+          <label class="muted" style="display:block; margin-top:8px;">Thresholds (JSON, used by agent evaluator)
+            <textarea id="ruleThresholdsInput" class="raw-text" style="min-height:90px; margin-top:4px;">{"metric":"min_hole_diameter_mm","operator":">=","value":3.0,"unit":"mm","recommendation":"Increase hole diameter."}</textarea>
+          </label>
+          <div style="display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap;">
+            <button id="saveRuleBtn" type="button" class="btn btn-primary btn-sm">Save Rule to Supabase</button>
+            <span id="ruleSaveMsg" class="muted"></span>
+          </div>
+          <div class="muted" style="margin-top:8px; font-size:12px; line-height:1.5;">
+            Supported auto-evaluated threshold schemas:
+            <code>{"metric":"min_hole_diameter_mm","operator":">=","value":3,"unit":"mm"}</code> |
+            <code>{"keyword_present":"DEBURR"}</code> |
+            <code>{"keyword_absent":"SHARP CORNER"}</code> |
+            <code>{"ocr_pattern":"R(\\d+(?:\\.\\d+)?)","operator":">=","value":1.5,"unit":"mm"}</code>.
+            Custom sheet-metal rule codes without a built-in evaluator also use these schemas.
+          </div>
+        </div>
+
         <div class="table-wrap">
           <table class="ocr-table">
             <thead>
@@ -374,11 +422,13 @@
                 <th>Code</th>
                 <th>Agent</th>
                 <th>Severity</th>
-                <th>Baseline Formula</th>
+                <th>Active</th>
+                <th>Baseline Formula / Thresholds</th>
+                <th>Action</th>
               </tr>
             </thead>
             <tbody id="rulesTbody">
-              <tr><td colspan="4" class="empty-state">Loading DFM rules...</td></tr>
+              <tr><td colspan="6" class="empty-state">Loading DFM rules...</td></tr>
             </tbody>
           </table>
         </div>

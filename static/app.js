@@ -87,6 +87,14 @@ const el = {
   categoryChips: document.getElementById("categoryChips"),
   blocksTbody: document.getElementById("blocksTbody"),
   rulesTbody: document.getElementById("rulesTbody"),
+  ruleProcessSelect: document.getElementById("ruleProcessSelect"),
+  ruleCodeInput: document.getElementById("ruleCodeInput"),
+  ruleSeveritySelect: document.getElementById("ruleSeveritySelect"),
+  ruleTitleInput: document.getElementById("ruleTitleInput"),
+  ruleFormulaInput: document.getElementById("ruleFormulaInput"),
+  ruleThresholdsInput: document.getElementById("ruleThresholdsInput"),
+  saveRuleBtn: document.getElementById("saveRuleBtn"),
+  ruleSaveMsg: document.getElementById("ruleSaveMsg"),
   rawTextBox: document.getElementById("rawTextBox"),
   copyRawTextBtn: document.getElementById("copyRawTextBtn"),
 };
@@ -156,22 +164,114 @@ async function loadDfmRules() {
     const data = await res.json();
     const rules = data.rules || [];
     if (!rules.length) {
-      el.rulesTbody.innerHTML = '<tr><td colspan="4" class="empty-state">No rules found.</td></tr>';
+      el.rulesTbody.innerHTML = '<tr><td colspan="6" class="empty-state">No rules found.</td></tr>';
       return;
     }
     el.rulesTbody.innerHTML = rules
       .map(
         (r) => `
-        <tr>
+        <tr data-rule-id="${escapeHtml(r.id || "")}" data-rule-code="${escapeHtml(r.rule_code)}">
           <td><code>${escapeHtml(r.rule_code)}</code></td>
           <td>${escapeHtml(formatProcess(r.process_type))}</td>
           <td><span class="pill ${severityPillClass(r.severity)}">${escapeHtml(r.severity)}</span></td>
-          <td><strong>${escapeHtml(r.title)}</strong><div class="muted">${escapeHtml(r.formula_description)}</div></td>
+          <td>${r.is_active ? '<span class="pill pill-ok">active</span>' : '<span class="pill pill-warn">off</span>'}</td>
+          <td>
+            <strong>${escapeHtml(r.title)}</strong>
+            <div class="muted">${escapeHtml(r.formula_description || "")}</div>
+            <div class="muted" style="font-size:11px; margin-top:4px;"><code>${escapeHtml(JSON.stringify(r.thresholds || {}))}</code></div>
+          </td>
+          <td>
+            ${r.id ? `<button class="btn-link rule-toggle-btn" data-id="${escapeHtml(r.id)}" data-active="${r.is_active ? "1" : "0"}">${r.is_active ? "Disable" : "Enable"}</button>
+            <button class="btn-link rule-delete-btn" data-id="${escapeHtml(r.id)}" style="margin-left:6px; color:#b91c1c;">Delete</button>` : '<span class="muted">default</span>'}
+          </td>
         </tr>`
       )
       .join("");
+
+    el.rulesTbody.querySelectorAll(".rule-toggle-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.id;
+        const nextActive = btn.dataset.active !== "1";
+        const r = await fetch(`/api/m17/rules/${encodeURIComponent(id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_active: nextActive }),
+        });
+        if (r.ok) await loadDfmRules();
+        else {
+          const err = await r.json().catch(() => ({}));
+          alert(err.detail || "Failed to update rule.");
+        }
+      });
+    });
+
+    el.rulesTbody.querySelectorAll(".rule-delete-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.id;
+        if (!confirm("Delete this rule?")) return;
+        const r = await fetch(`/api/m17/rules/${encodeURIComponent(id)}`, { method: "DELETE" });
+        if (r.ok) await loadDfmRules();
+        else {
+          const err = await r.json().catch(() => ({}));
+          alert(err.detail || "Failed to delete rule.");
+        }
+      });
+    });
   } catch {
-    el.rulesTbody.innerHTML = '<tr><td colspan="4" class="empty-state">Failed to load rules.</td></tr>';
+    el.rulesTbody.innerHTML = '<tr><td colspan="6" class="empty-state">Failed to load rules.</td></tr>';
+  }
+}
+
+async function saveManualRule() {
+  const msg = el.ruleSaveMsg;
+  msg.textContent = "Saving rule...";
+  msg.style.color = "";
+  let thresholds = {};
+  try {
+    thresholds = JSON.parse(el.ruleThresholdsInput.value || "{}");
+    if (typeof thresholds !== "object" || Array.isArray(thresholds) || thresholds === null) {
+      throw new Error("Thresholds must be a JSON object.");
+    }
+  } catch (e) {
+    msg.textContent = `Invalid thresholds JSON: ${e.message}`;
+    msg.style.color = "#b91c1c";
+    return;
+  }
+
+  const payload = {
+    tenant_id: (el.tenantInput.value || "default").trim() || "default",
+    process_type: el.ruleProcessSelect.value,
+    rule_code: (el.ruleCodeInput.value || "").trim().toUpperCase(),
+    title: (el.ruleTitleInput.value || "").trim(),
+    severity: el.ruleSeveritySelect.value,
+    formula_description: (el.ruleFormulaInput.value || "").trim(),
+    thresholds,
+    is_active: true,
+  };
+
+  if (!payload.rule_code || !payload.title) {
+    msg.textContent = "Rule code and title are required.";
+    msg.style.color = "#b91c1c";
+    return;
+  }
+
+  try {
+    const res = await fetch("/api/m17/rules", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Failed to save rule");
+    msg.textContent = `${data.message} It will be evaluated on the next DFM run.`;
+    msg.style.color = "#166534";
+    el.ruleCodeInput.value = "";
+    el.ruleTitleInput.value = "";
+    el.ruleFormulaInput.value = "";
+    await loadDfmRules();
+  } catch (e) {
+    msg.textContent = e.message;
+    msg.style.color = "#b91c1c";
   }
 }
 
@@ -1124,6 +1224,8 @@ el.copyRawTextBtn.addEventListener("click", async () => {
   el.copyRawTextBtn.textContent = "Copied!";
   setTimeout(() => { el.copyRawTextBtn.textContent = "Copy Raw Text"; }, 1200);
 });
+
+el.saveRuleBtn.addEventListener("click", saveManualRule);
 
 document.querySelectorAll(".tab").forEach((tab) => {
   tab.addEventListener("click", () => activateTab(tab.dataset.tab));
